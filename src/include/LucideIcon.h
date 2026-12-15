@@ -3,11 +3,8 @@
 #include <QColor>
 #include <QIcon>
 #include <QPainterPath>
-#include <optional>
-#include <string_view>
 
-// Icons from Lucide (https://lucide.dev, ISC license), kept as their SVG path
-// data and stroked with QPainterPath, so vv needs no SVG module.
+// Icons from Lucide (https://lucide.dev, ISC license).
 enum class Lucide {
   ChevronLeft,
   ChevronRight,
@@ -41,10 +38,6 @@ enum class Lucide {
   Repeat,
   LayoutPanelLeft
 };
-
-// SVG path data with the commands Lucide uses: M L H V C S A Z, absolute and
-// relative. std::nullopt when the data is malformed.
-std::optional<QPainterPath> parseSvgPath(std::string_view data);
 
 // The icon's centerline in Lucide's 24x24 box.
 QPainterPath lucidePath(Lucide icon);

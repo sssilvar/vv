@@ -2,468 +2,312 @@
 
 #include "OverlayStyle.h"
 
-#include <QByteArray>
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
-#include <QPointF>
-#include <QRectF>
-#include <QTransform>
 #include <QtMath>
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <initializer_list>
-#include <string>
 
 namespace {
 
-class PathReader {
-public:
-  explicit PathReader(std::string_view data) : data_(data) {}
+enum class Arc { Short, Long };
 
-  bool atEnd() {
-    skipSeparators();
-    return pos_ >= data_.size();
-  }
-
-  // The next command letter, or 0 when numbers follow and the previous command repeats.
-  char command() {
-    skipSeparators();
-    if (pos_ < data_.size() && std::isalpha(static_cast<unsigned char>(data_[pos_]))) {
-      return data_[pos_++];
-    }
-    return 0;
-  }
-
-  // SVG numbers need no separator where the syntax is unambiguous: "1.5.5" is
-  // 1.5 then .5, "0-1.66" is 0 then -1.66.
-  std::optional<double> number() {
-    skipSeparators();
-    size_t end = pos_;
-    if (end < data_.size() && (data_[end] == '+' || data_[end] == '-')) {
-      ++end;
-    }
-    bool digits = false;
-    bool decimalPoint = false;
-    for (; end < data_.size(); ++end) {
-      const char c = data_[end];
-      if (std::isdigit(static_cast<unsigned char>(c))) {
-        digits = true;
-      } else if (c == '.' && !decimalPoint) {
-        decimalPoint = true;
-      } else {
-        break;
-      }
-    }
-    if (!digits) {
-      return std::nullopt;
-    }
-    if (end < data_.size() && (data_[end] == 'e' || data_[end] == 'E')) {
-      size_t exponent = end + 1;
-      if (exponent < data_.size() && (data_[exponent] == '+' || data_[exponent] == '-')) {
-        ++exponent;
-      }
-      const size_t first = exponent;
-      while (exponent < data_.size() && std::isdigit(static_cast<unsigned char>(data_[exponent]))) {
-        ++exponent;
-      }
-      if (exponent > first) {
-        end = exponent;
-      }
-    }
-    bool ok = false;
-    // QByteArray::toDouble ignores the locale, unlike strtod once Qt has called setlocale.
-    const double value =
-        QByteArray(std::string(data_.substr(pos_, end - pos_)).c_str()).toDouble(&ok);
-    if (!ok) {
-      return std::nullopt;
-    }
-    pos_ = end;
-    return value;
-  }
-
-  // Arc flags are single digits and may run into the next number ("0 011 1").
-  std::optional<bool> flag() {
-    skipSeparators();
-    if (pos_ < data_.size() && (data_[pos_] == '0' || data_[pos_] == '1')) {
-      return data_[pos_++] == '1';
-    }
-    return std::nullopt;
-  }
-
-  std::optional<QPointF> point() {
-    const auto x = number();
-    const auto y = x ? number() : std::nullopt;
-    if (!y) {
-      return std::nullopt;
-    }
-    return QPointF(*x, *y);
-  }
-
-private:
-  void skipSeparators() {
-    while (pos_ < data_.size() &&
-           (std::isspace(static_cast<unsigned char>(data_[pos_])) || data_[pos_] == ',')) {
-      ++pos_;
-    }
-  }
-
-  std::string_view data_;
-  size_t pos_ = 0;
+struct Segment {
+  double x = 0;
+  double y = 0;
+  double radius = 0; // Zero draws a line. Positive arcs go clockwise, negative counterclockwise.
+  Arc span = Arc::Short;
+  double vertical = 0; // Ellipses only.
 };
 
-// SVG's endpoint arc, converted to the center form QPainterPath draws
-// (SVG 1.1 implementation notes, F.6.5 and F.6.6).
-void appendArc(QPainterPath& path,
-               const QPointF& from,
-               double rx,
-               double ry,
-               double rotation,
-               bool largeArc,
-               bool sweep,
-               const QPointF& to) {
-  if (from == to) {
-    return;
-  }
-  rx = std::abs(rx);
-  ry = std::abs(ry);
-  if (rx == 0.0 || ry == 0.0) {
-    path.lineTo(to);
-    return;
-  }
-  const double phi = qDegreesToRadians(rotation);
-  const double cosPhi = std::cos(phi);
-  const double sinPhi = std::sin(phi);
-  const double dx = (from.x() - to.x()) / 2.0;
-  const double dy = (from.y() - to.y()) / 2.0;
-  const double x1 = cosPhi * dx + sinPhi * dy;
-  const double y1 = -sinPhi * dx + cosPhi * dy;
-  // Radii too small to reach the endpoint grow just enough to do so.
-  const double lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
-  if (lambda > 1.0) {
-    rx *= std::sqrt(lambda);
-    ry *= std::sqrt(lambda);
-  }
-  const double numerator = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
-  const double denominator = rx * rx * y1 * y1 + ry * ry * x1 * x1;
-  const double coef =
-      (largeArc == sweep ? -1.0 : 1.0) * std::sqrt(std::max(0.0, numerator / denominator));
-  const double cx1 = coef * rx * y1 / ry;
-  const double cy1 = -coef * ry * x1 / rx;
-  const double cx = cosPhi * cx1 - sinPhi * cy1 + (from.x() + to.x()) / 2.0;
-  const double cy = sinPhi * cx1 + cosPhi * cy1 + (from.y() + to.y()) / 2.0;
+void appendArc(QPainterPath& path, QPointF from, const Segment& end) {
+  double rx = std::abs(end.radius);
+  double ry = end.vertical != 0 ? end.vertical : rx;
+  const bool clockwise = end.radius > 0;
 
-  const double ux = (x1 - cx1) / rx;
-  const double uy = (y1 - cy1) / ry;
-  const double vx = (-x1 - cx1) / rx;
-  const double vy = (-y1 - cy1) / ry;
-  const double start = std::atan2(uy, ux);
-  double span = std::atan2(ux * vy - uy * vx, ux * vx + uy * vy);
-  if (!sweep && span > 0.0) {
-    span -= 2.0 * M_PI;
-  } else if (sweep && span < 0.0) {
-    span += 2.0 * M_PI;
+  // Convert Lucide endpoints to Qt center angles (SVG 1.1 F.6.5 and F.6.6).
+  const double dx = (from.x() - end.x) / 2;
+  const double dy = (from.y() - end.y) / 2;
+  const double scale = std::sqrt(std::max(1.0, dx * dx / (rx * rx) + dy * dy / (ry * ry)));
+  rx *= scale;
+  ry *= scale;
+  const double side = (end.span == Arc::Long) == clockwise ? -1 : 1;
+  const double distance = rx * rx * dy * dy + ry * ry * dx * dx;
+  const double offset = side * std::sqrt(std::max(0.0, (rx * rx * ry * ry - distance) / distance));
+  const double cx = offset * rx * dy / ry;
+  const double cy = -offset * ry * dx / rx;
+  const QPointF center((from.x() + end.x) / 2 + cx, (from.y() + end.y) / 2 + cy);
+  const double start = qRadiansToDegrees(std::atan2((cy - dy) / ry, (dx - cx) / rx));
+  const double stop = qRadiansToDegrees(std::atan2((cy + dy) / ry, (-dx - cx) / rx));
+  double span = stop - start;
+  if ((span > 0) == clockwise) {
+    span += clockwise ? -360 : 360;
   }
 
-  // Qt's angles turn the other way from SVG's on the same y-down canvas.
-  const QRectF ellipse(-rx, -ry, 2.0 * rx, 2.0 * ry);
+  const QRectF bounds(-rx, -ry, 2 * rx, 2 * ry);
   QPainterPath arc;
-  arc.arcMoveTo(ellipse, -qRadiansToDegrees(start));
-  arc.arcTo(ellipse, -qRadiansToDegrees(start), -qRadiansToDegrees(span));
-  // Only the curves, which start where path is: connectPath would drop a move-to just
-  // before the arc and draw a line from the previous subpath instead.
-  const QTransform toPath = QTransform().translate(cx, cy).rotate(rotation);
-  for (int i = 0; i + 2 < arc.elementCount(); ++i) {
+  arc.arcMoveTo(bounds, start);
+  arc.arcTo(bounds, start, span);
+  // arcTo adds a tiny connecting line at a rounded endpoint, breaking round joins.
+  for (int i = 1; i + 2 < arc.elementCount(); ++i) {
     if (arc.elementAt(i).type == QPainterPath::CurveToElement) {
-      path.cubicTo(toPath.map(QPointF(arc.elementAt(i))),
-                   toPath.map(QPointF(arc.elementAt(i + 1))),
-                   toPath.map(QPointF(arc.elementAt(i + 2))));
+      path.cubicTo(
+          center + arc.elementAt(i), center + arc.elementAt(i + 1), center + arc.elementAt(i + 2));
       i += 2;
     }
   }
 }
 
-// Appends one SVG path element; like a separate <path>, it starts at the origin.
-bool appendSvgPath(QPainterPath& path, std::string_view data) {
-  PathReader in(data);
-  QPointF current;
-  QPointF subpathStart;
-  QPointF lastControl; // second control point of the previous cubic, which S mirrors
-  bool previousCubic = false;
-  char command = 0;
-  while (!in.atEnd()) {
-    if (const char next = in.command()) {
-      command = next;
-    } else if (command == 0) {
-      return false; // numbers before any command, or after Z
-    }
-    const bool relative = std::islower(static_cast<unsigned char>(command)) != 0;
-    const QPointF origin = relative ? current : QPointF();
-    bool cubic = false;
-    switch (std::toupper(static_cast<unsigned char>(command))) {
-    case 'M': {
-      const auto to = in.point();
-      if (!to) {
-        return false;
-      }
-      current = origin + *to;
-      subpathStart = current;
-      path.moveTo(current);
-      command = relative ? 'l' : 'L'; // further pairs are implicit line-tos
-      break;
-    }
-    case 'L': {
-      const auto to = in.point();
-      if (!to) {
-        return false;
-      }
-      current = origin + *to;
-      path.lineTo(current);
-      break;
-    }
-    case 'H': {
-      const auto x = in.number();
-      if (!x) {
-        return false;
-      }
-      current.setX(origin.x() + *x);
-      path.lineTo(current);
-      break;
-    }
-    case 'V': {
-      const auto y = in.number();
-      if (!y) {
-        return false;
-      }
-      current.setY(origin.y() + *y);
-      path.lineTo(current);
-      break;
-    }
-    case 'C':
-    case 'S': {
-      QPointF first = previousCubic ? 2.0 * current - lastControl : current;
-      if (std::toupper(static_cast<unsigned char>(command)) == 'C') {
-        const auto control = in.point();
-        if (!control) {
-          return false;
-        }
-        first = origin + *control;
-      }
-      const auto second = in.point();
-      const auto to = second ? in.point() : std::nullopt;
-      if (!to) {
-        return false;
-      }
-      lastControl = origin + *second;
-      current = origin + *to;
-      path.cubicTo(first, lastControl, current);
-      cubic = true;
-      break;
-    }
-    case 'A': {
-      const auto rx = in.number();
-      const auto ry = rx ? in.number() : std::nullopt;
-      const auto rotation = ry ? in.number() : std::nullopt;
-      const auto largeArc = rotation ? in.flag() : std::nullopt;
-      const auto sweep = largeArc ? in.flag() : std::nullopt;
-      const auto to = sweep ? in.point() : std::nullopt;
-      if (!to) {
-        return false;
-      }
-      const QPointF end = origin + *to;
-      appendArc(path, current, *rx, *ry, *rotation, *largeArc, *sweep, end);
-      current = end;
-      break;
-    }
-    case 'Z':
-      path.closeSubpath();
-      current = subpathStart;
-      command = 0;
-      break;
-    default:
-      return false;
-    }
-    previousCubic = cubic;
-  }
-  return true;
-}
-
 } // namespace
 
-std::optional<QPainterPath> parseSvgPath(std::string_view data) {
-  QPainterPath path;
-  if (!appendSvgPath(path, data)) {
-    return std::nullopt;
-  }
-  return path;
-}
-
-// Path data copied from lucide-static 1.70.0.
+// Absolute endpoints from lucide-static 1.70.0.
 QPainterPath lucidePath(Lucide icon) {
   QPainterPath path;
-  const auto add = [&path](std::string_view data) { appendSvgPath(path, data); };
+  const auto add = [&path](QPointF from, std::initializer_list<Segment> segments) {
+    path.moveTo(from);
+    for (const Segment& end : segments) {
+      if (end.radius == 0) {
+        path.lineTo(end.x, end.y);
+      } else {
+        appendArc(path, from, end);
+      }
+      from = {end.x, end.y};
+    }
+  };
+
   switch (icon) {
   case Lucide::ChevronLeft:
-    add("m15 18-6-6 6-6");
+    add({15, 18}, {{9, 12}, {15, 6}});
     break;
   case Lucide::ChevronRight:
-    add("m9 18 6-6-6-6");
+    add({9, 18}, {{15, 12}, {9, 6}});
     break;
   case Lucide::ChevronDown:
-    add("m6 9 6 6 6-6");
+    add({6, 9}, {{12, 15}, {18, 9}});
     break;
   case Lucide::Check:
-    add("M20 6 9 17l-5-5");
+    add({20, 6}, {{9, 17}, {4, 12}});
     break;
   case Lucide::Search:
-    add("m21 21-4.34-4.34");
-    path.addEllipse(QPointF(11.0, 11.0), 8.0, 8.0);
+    add({21, 21}, {{16.66, 16.66}});
+    path.addEllipse(QPointF(11, 11), 8, 8);
     break;
   case Lucide::Eye:
-    add("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 "
-        "10.75 10.75 0 0 1-19.876 0");
-    path.addEllipse(QPointF(12.0, 12.0), 3.0, 3.0);
+    add({2.062, 12.348},
+        {{2.062, 11.652, 1}, {21.938, 11.652, 10.75}, {21.938, 12.348, 1}, {2.062, 12.348, 10.75}});
+    path.addEllipse(QPointF(12, 12), 3, 3);
     break;
   case Lucide::EyeOff:
-    add("M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 "
-        "2.49");
-    add("M14.084 14.158a3 3 0 0 1-4.242-4.242");
-    add("M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 "
-        "4.446-5.143");
-    add("m2 2 20 20");
+    add({10.733, 5.076}, {{21.938, 11.651, 10.744}, {21.938, 12.347, 1}, {20.494, 14.837, 10.747}});
+    add({14.084, 14.158}, {{9.842, 9.916, 3}});
+    add({17.479, 17.499}, {{2.062, 12.348, 10.75}, {2.062, 11.652, 1}, {6.508, 6.509, 10.75}});
+    add({2, 2}, {{22, 22}});
     break;
   case Lucide::Layers:
-    add("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 "
-        "0l8.58-3.9a1 "
-        "1 0 0 0 0-1.83z");
-    add("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12");
-    add("M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17");
+    add({12.83, 2.18},
+        {{11.17, 2.18, -2},
+         {2.6, 6.08},
+         {2.6, 7.91, -1},
+         {11.18, 11.82},
+         {12.84, 11.82, -2},
+         {21.42, 7.92},
+         {21.42, 6.09, -1}});
+    path.closeSubpath();
+    for (const double y : {12.0, 17.0}) {
+      add({2, y},
+          {{2.58, y + 0.91, -1},
+           {11.18, y + 4.82},
+           {12.83, y + 4.82, -2},
+           {21.41, y + 0.92},
+           {22, y, -1}});
+    }
     break;
   case Lucide::Palette:
-    add("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
-        "a1.75 1.75 0 0 1-1.4 2.8z");
+    add({12, 22},
+        {{12, 2, 10},
+         {22, 11, 10, Arc::Short, 9},
+         {17, 16, 5},
+         {14.75, 16},
+         {13.35, 18.8, -1.75},
+         {13.65, 19.2},
+         {12.25, 22, 1.75}});
+    path.closeSubpath();
     for (const QPointF center :
          {QPointF(13.5, 6.5), QPointF(17.5, 10.5), QPointF(6.5, 12.5), QPointF(8.5, 7.5)}) {
       path.addEllipse(center, 0.5, 0.5);
     }
     break;
   case Lucide::Box:
-    add("M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 "
-        "0 "
-        "0 2 0l7-4A2 2 0 0 0 21 16Z");
-    add("m3.3 7 8.7 5 8.7-5");
-    add("M12 22V12");
+    add({21, 8},
+        {{20, 6.27, -2},
+         {13, 2.27},
+         {11, 2.27, -2},
+         {4, 6.27},
+         {3, 8, -2},
+         {3, 16},
+         {4, 17.73, -2},
+         {11, 21.73},
+         {13, 21.73, -2},
+         {20, 17.73},
+         {21, 16, -2}});
+    path.closeSubpath();
+    add({3.3, 7}, {{12, 12}, {20.7, 7}});
+    add({12, 22}, {{12, 12}});
     break;
   case Lucide::Grid3x3:
-    path.addRoundedRect(QRectF(3.0, 3.0, 18.0, 18.0), 2.0, 2.0);
-    add("M3 9h18");
-    add("M3 15h18");
-    add("M9 3v18");
-    add("M15 3v18");
+    path.addRoundedRect(3, 3, 18, 18, 2, 2);
+    add({3, 9}, {{21, 9}});
+    add({3, 15}, {{21, 15}});
+    add({9, 3}, {{9, 21}});
+    add({15, 3}, {{15, 21}});
     break;
   case Lucide::LayoutGrid:
-    for (const QPointF corner :
-         {QPointF(3.0, 3.0), QPointF(14.0, 3.0), QPointF(14.0, 14.0), QPointF(3.0, 14.0)}) {
-      path.addRoundedRect(QRectF(corner, QSizeF(7.0, 7.0)), 1.0, 1.0);
+  case Lucide::LayoutPanelLeft:
+    if (icon == Lucide::LayoutGrid) {
+      path.addRoundedRect(3, 3, 7, 7, 1, 1);
+      path.addRoundedRect(3, 14, 7, 7, 1, 1);
+    } else {
+      path.addRoundedRect(3, 3, 7, 18, 1, 1);
     }
+    path.addRoundedRect(14, 3, 7, 7, 1, 1);
+    path.addRoundedRect(14, 14, 7, 7, 1, 1);
     break;
   case Lucide::Globe:
-    path.addEllipse(QPointF(12.0, 12.0), 10.0, 10.0);
-    add("M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20");
-    add("M2 12h20");
+    path.addEllipse(QPointF(12, 12), 10, 10);
+    add({12, 2}, {{12, 22, -14.5}, {12, 2, -14.5}});
+    add({2, 12}, {{22, 12}});
     break;
   case Lucide::ScanEye:
-    add("M3 7V5a2 2 0 0 1 2-2h2");
-    add("M17 3h2a2 2 0 0 1 2 2v2");
-    add("M21 17v2a2 2 0 0 1-2 2h-2");
-    add("M7 21H5a2 2 0 0 1-2-2v-2");
-    path.addEllipse(QPointF(12.0, 12.0), 1.0, 1.0);
-    add("M18.944 12.33a1 1 0 0 0 0-.66 7.5 7.5 0 0 0-13.888 0 1 1 0 0 0 0 .66 7.5 7.5 0 0 0 "
-        "13.888 0");
+    add({3, 7}, {{3, 5}, {5, 3, 2}, {7, 3}});
+    add({17, 3}, {{19, 3}, {21, 5, 2}, {21, 7}});
+    add({21, 17}, {{21, 19}, {19, 21, 2}, {17, 21}});
+    add({7, 21}, {{5, 21}, {3, 19, 2}, {3, 17}});
+    path.addEllipse(QPointF(12, 12), 1, 1);
+    add({18.944, 12.33},
+        {{18.944, 11.67, -1}, {5.056, 11.67, -7.5}, {5.056, 12.33, -1}, {18.944, 12.33, -7.5}});
     break;
   case Lucide::Gem:
-    add("M10.5 3 8 9l4 13 4-13-2.5-6");
-    add("M17 3a2 2 0 0 1 1.6.8l3 4a2 2 0 0 1 .013 2.382l-7.99 10.986a2 2 0 0 1-3.247 "
-        "0l-7.99-10.986A2 2 0 0 1 2.4 7.8l2.998-3.997A2 2 0 0 1 7 3z");
-    add("M2 9h20");
+    add({10.5, 3}, {{8, 9}, {12, 22}, {16, 9}, {13.5, 3}});
+    add({17, 3},
+        {{18.6, 3.8, 2},
+         {21.6, 7.8},
+         {21.613, 10.182, 2},
+         {13.623, 21.168},
+         {10.376, 21.168, 2},
+         {2.386, 10.182},
+         {2.4, 7.8, 2},
+         {5.398, 3.803},
+         {7, 3, 2}});
+    path.closeSubpath();
+    add({2, 9}, {{22, 9}});
     break;
   case Lucide::Crosshair:
-    path.addEllipse(QPointF(12.0, 12.0), 10.0, 10.0);
-    add("M22 12L18 12");
-    add("M6 12L2 12");
-    add("M12 6L12 2");
-    add("M12 22L12 18");
+    path.addEllipse(QPointF(12, 12), 10, 10);
+    add({22, 12}, {{18, 12}});
+    add({6, 12}, {{2, 12}});
+    add({12, 6}, {{12, 2}});
+    add({12, 22}, {{12, 18}});
     break;
   case Lucide::Brush:
-    add("m11 10 3 3");
-    add("M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z");
-    add("M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031");
+    add({11, 10}, {{14, 13}});
+    add({6.5, 21}, {{3, 17.5, -3.5, Arc::Long}, {2.292, 19.292, 2.62}, {3, 21, -1}});
+    path.closeSubpath();
+    add({9.969, 17.031}, {{21.378, 5.624}, {18.376, 2.622, -1}, {6.967, 14.031}});
     break;
   case Lucide::Rotate3d:
-    add("m15.194 13.707 3.814 1.86-1.86 3.814");
-    add("M16.47214 7.52786 A 5 10 0 1 0 13 21.79796");
-    add("M21.79796 11 A 10 5 0 1 0 19 15.57071");
+    add({15.194, 13.707}, {{19.008, 15.567}, {17.148, 19.381}});
+    add({16.47214, 7.52786}, {{13, 21.79796, -5, Arc::Long, 10}});
+    add({21.79796, 11}, {{19, 15.57071, -10, Arc::Long, 5}});
     break;
   case Lucide::Eraser:
-    add("M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 "
-        "6a2 2 0 0 1 0 2.828L12.834 21");
-    add("m5.082 11.09 8.828 8.828");
+    add({21, 21},
+        {{8, 21},
+         {6.58, 20.413, 2},
+         {2.586, 16.414},
+         {2.586, 13.586, 2},
+         {12.586, 3.586},
+         {15.415, 3.586, 2},
+         {21.414, 9.586},
+         {21.414, 12.414, 2},
+         {12.834, 21}});
+    add({5.082, 11.09}, {{13.91, 19.918}});
     break;
   case Lucide::Undo2:
-    add("M9 14 4 9l5-5");
-    add("M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11");
+    add({9, 14}, {{4, 9}, {9, 4}});
+    add({4, 9}, {{14.5, 9}, {20, 14.5, 5.5}, {14.5, 20, 5.5}, {11, 20}});
     break;
   case Lucide::Save:
-    add("M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 "
-        "0 0 1 2-2z");
-    add("M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7");
-    add("M7 3v4a1 1 0 0 0 1 1h7");
+    add({15.2, 3},
+        {{16.6, 3.6, 2},
+         {20.4, 7.4},
+         {21, 8.8, 2},
+         {21, 19},
+         {19, 21, 2},
+         {5, 21},
+         {3, 19, 2},
+         {3, 5},
+         {5, 3, 2}});
+    path.closeSubpath();
+    add({17, 21}, {{17, 14}, {16, 13, -1}, {8, 13}, {7, 14, -1}, {7, 21}});
+    add({7, 3}, {{7, 7}, {8, 8, -1}, {15, 8}});
     break;
   case Lucide::X:
-    add("M18 6 6 18");
-    add("m6 6 12 12");
+    add({18, 6}, {{6, 18}});
+    add({6, 6}, {{18, 18}});
     break;
   case Lucide::Wind:
-    add("M12.8 19.6A2 2 0 1 0 14 16H2");
-    add("M17.5 8a2.5 2.5 0 1 1 2 4H2");
-    add("M9.8 4.4A2 2 0 1 1 11 8H2");
+    add({12.8, 19.6}, {{14, 16, -2, Arc::Long}, {2, 16}});
+    add({17.5, 8}, {{19.5, 12, 2.5, Arc::Long}, {2, 12}});
+    add({9.8, 4.4}, {{11, 8, 2, Arc::Long}, {2, 8}});
     break;
   case Lucide::RotateCcw:
-    add("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8");
-    add("M3 3v5h5");
+    add({3, 12}, {{12, 3, -9, Arc::Long}, {5.26, 5.74, -9.75}, {3, 8}});
+    add({3, 3}, {{3, 8}, {8, 8}});
     break;
   case Lucide::Camera:
-    add("M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 "
-        "2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 "
-        "4z");
-    path.addEllipse(QPointF(12.0, 13.0), 3.0, 3.0);
+    add({13.997, 4},
+        {{15.757, 5.05, 2},
+         {16.243, 5.95},
+         {18.003, 7, -2},
+         {20, 7},
+         {22, 9, 2},
+         {22, 18},
+         {20, 20, 2},
+         {4, 20},
+         {2, 18, 2},
+         {2, 9},
+         {4, 7, 2},
+         {5.997, 7},
+         {7.756, 5.952, -2},
+         {8.245, 5.048},
+         {10.004, 4, 2}});
+    path.closeSubpath();
+    path.addEllipse(QPointF(12, 13), 3, 3);
     break;
   case Lucide::Play:
-    add("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z");
+    add({5, 5},
+        {{8.008, 3.272, 2}, {20.005, 10.27}, {20.008, 13.728, 2}, {8.008, 20.728}, {5, 19, 2}});
+    path.closeSubpath();
     break;
   case Lucide::Pause:
-    path.addRoundedRect(QRectF(14.0, 3.0, 5.0, 18.0), 1.0, 1.0);
-    path.addRoundedRect(QRectF(5.0, 3.0, 5.0, 18.0), 1.0, 1.0);
+    path.addRoundedRect(14, 3, 5, 18, 1, 1);
+    path.addRoundedRect(5, 3, 5, 18, 1, 1);
     break;
   case Lucide::ChevronFirst:
-    add("m17 18-6-6 6-6");
-    add("M7 6v12");
+    add({17, 18}, {{11, 12}, {17, 6}});
+    add({7, 6}, {{7, 18}});
     break;
   case Lucide::ChevronLast:
-    add("m7 18 6-6-6-6");
-    add("M17 6v12");
+    add({7, 18}, {{13, 12}, {7, 6}});
+    add({17, 6}, {{17, 18}});
     break;
   case Lucide::Repeat:
-    add("m17 2 4 4-4 4");
-    add("M3 11v-1a4 4 0 0 1 4-4h14");
-    add("m7 22-4-4 4-4");
-    add("M21 13v1a4 4 0 0 1-4 4H3");
-    break;
-  case Lucide::LayoutPanelLeft:
-    path.addRoundedRect(QRectF(3.0, 3.0, 7.0, 18.0), 1.0, 1.0);
-    path.addRoundedRect(QRectF(14.0, 3.0, 7.0, 7.0), 1.0, 1.0);
-    path.addRoundedRect(QRectF(14.0, 14.0, 7.0, 7.0), 1.0, 1.0);
+    add({17, 2}, {{21, 6}, {17, 10}});
+    add({3, 11}, {{3, 10}, {7, 6, 4}, {21, 6}});
+    add({7, 22}, {{3, 18}, {7, 14}});
+    add({21, 13}, {{21, 14}, {17, 18, 4}, {3, 18}});
     break;
   }
   return path;
