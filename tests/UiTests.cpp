@@ -56,18 +56,6 @@ class UiTests : public QObject {
   Q_OBJECT
 
 private:
-  // Qt draws arcs as cubic Béziers, which stray from the circle by about 0.03% of the radius.
-  static bool sameRect(const std::optional<QPainterPath>& path, const QRectF& expected) {
-    if (!path) {
-      return false;
-    }
-    const QRectF actual = path->boundingRect();
-    return std::abs(actual.left() - expected.left()) < 0.01 &&
-           std::abs(actual.top() - expected.top()) < 0.01 &&
-           std::abs(actual.right() - expected.right()) < 0.01 &&
-           std::abs(actual.bottom() - expected.bottom()) < 0.01;
-  }
-
   // A left-button drag. QTest::mouseMove on a widget only moves the cursor on Qt 5,
   // which the offscreen platform never turns into an event, so the move is sent.
   static void drag(QWidget* widget, const QPoint& from, const QPoint& to) {
@@ -241,35 +229,25 @@ private:
   }
 
 private slots:
-  void svgPathData() {
-    // On SVG's y-down canvas, sweep 1 turns clockwise: from the left point over the top.
-    QVERIFY(sameRect(parseSvgPath("M2 12a10 10 0 0 1 20 0"), QRectF(2, 2, 20, 10)));
-    QVERIFY(sameRect(parseSvgPath("M2 12a10 10 0 0 0 20 0"), QRectF(2, 12, 20, 10)));
-    QVERIFY(sameRect(parseSvgPath("M2 12A10 10 0 1 0 12 2"), QRectF(2, 2, 20, 20)));
-    // Pairs after a relative move are relative line-tos.
-    QVERIFY(sameRect(parseSvgPath("m11 17-5-5 5-5"), QRectF(6, 7, 5, 10)));
-    // A second decimal point starts the next number.
-    QVERIFY(sameRect(parseSvgPath("M1.5.5l.5.5"), QRectF(1.5, 0.5, 0.5, 0.5)));
-    // A move before an arc starts a subpath of its own.
-    const std::optional<QPainterPath> moved = parseSvgPath("M0 0L1 1M5 5A1 1 0 0 1 7 5");
-    QVERIFY(moved && moved->toSubpathPolygons().size() == 2);
-    QVERIFY(!parseSvgPath("M1"));
-    QVERIFY(!parseSvgPath("12 3"));
-    QVERIFY(!parseSvgPath("M0 0Z 1 1"));
+  void lucideIconGeometry() {
+    const auto eye = lucidePath(Lucide::Eye);
+    QVERIFY(eye.contains(QPointF(6, 12)));
+    QVERIFY(!eye.contains(QPointF(12, 12)));
+
+    const auto rotation = lucidePath(Lucide::Rotate3d);
+    QCOMPARE(rotation.toSubpathPolygons().size(), 3);
+    const QRectF bounds = rotation.boundingRect();
+    QVERIFY(std::abs(bounds.left() - 2) < 0.01);
+    QVERIFY(std::abs(bounds.top() - 2) < 0.01);
+    QVERIFY(std::abs(bounds.bottom() - 22) < 0.01);
+
+    QVERIFY(lucidePath(Lucide::Play).contains(QPointF(12, 12)));
+    QVERIFY(!lucidePath(Lucide::Pause).contains(QPointF(12, 12)));
   }
 
   void lucideIconsFitTheirBox() {
-    for (const Lucide icon : {Lucide::ChevronLeft, Lucide::ChevronRight, Lucide::ChevronDown,
-                              Lucide::Check,       Lucide::Search,       Lucide::Eye,
-                              Lucide::EyeOff,      Lucide::Layers,       Lucide::Palette,
-                              Lucide::Box,         Lucide::Grid3x3,      Lucide::Globe,
-                              Lucide::ScanEye,     Lucide::Gem,          Lucide::Crosshair,
-                              Lucide::Brush,       Lucide::Rotate3d,     Lucide::Eraser,
-                              Lucide::Undo2,       Lucide::Save,         Lucide::X,
-                              Lucide::Wind,        Lucide::RotateCcw,    Lucide::Camera,
-                              Lucide::Play,        Lucide::Pause,        Lucide::ChevronFirst,
-                              Lucide::ChevronLast, Lucide::Repeat,       Lucide::LayoutPanelLeft}) {
-      const QPainterPath path = lucidePath(icon);
+    for (int id = 0; id <= static_cast<int>(Lucide::LayoutPanelLeft); ++id) {
+      const QPainterPath path = lucidePath(static_cast<Lucide>(id));
       QVERIFY(!path.isEmpty());
       QVERIFY(QRectF(0, 0, 24, 24).contains(path.boundingRect()));
     }
