@@ -2,7 +2,7 @@
 #
 # package-windows.sh — stage a self-contained Windows bundle and smoke-test it.
 #
-# Run from an MSYS2 MINGW64 shell, after building (see build.sh). This is the
+# Run from an MSYS2 UCRT64 shell, after building (see build.sh). This is the
 # single source of truth for the Windows packaging: the release workflow calls
 # it, and you can run the identical thing locally before pushing a tag.
 #
@@ -35,7 +35,7 @@ if [ -t 1 ]; then
 else
   CYAN=''; YELLOW=''; RED=''; GREEN=''; NC=''
 fi
-run() { printf "${CYAN}>>${YELLOW} %s${NC}\n" "$*"; eval "$@"; }
+run() { printf "${CYAN}>>${YELLOW} %s${NC}\n" "$*"; "$@"; }
 info() { printf "${GREEN}%s${NC}\n" "$*"; }
 die() { printf "${RED}error:${NC} %s\n" "$*" >&2; exit 1; }
 
@@ -77,22 +77,22 @@ EOF
 _num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
 APP_VERSION="$(_num "$_vmaj").$(_num "$_vmin").$(_num "$_vpat")"
 
-MINGW="${MSYSTEM_PREFIX:-/mingw64}"
+MINGW="${MSYSTEM_PREFIX:-/ucrt64}"
 
-case "$(uname -s)" in MINGW*|MSYS*) ;; *) die "run me from an MSYS2 MINGW64 shell" ;; esac
-command -v windeployqt >/dev/null || die "windeployqt not found (install mingw-w64-x86_64-qt6-tools)"
+case "$(uname -s)" in MINGW*|UCRT*|MSYS*) ;; *) die "run me from an MSYS2 UCRT64 shell" ;; esac
+command -v windeployqt >/dev/null || die "windeployqt not found (install mingw-w64-ucrt-x86_64-qt6-base)"
 command -v ldd >/dev/null || die "ldd not found"
-[ "$DO_PORTABLE" = 1 ] && { command -v makensis >/dev/null || die "makensis not found (install mingw-w64-x86_64-nsis)"; }
+[ "$DO_PORTABLE" = 1 ] && { command -v makensis >/dev/null || die "makensis not found (install mingw-w64-ucrt-x86_64-nsis)"; }
 [ -f "$BUILD_DIR/vv.exe" ] || die "$BUILD_DIR/vv.exe not found — build first (see build.sh)"
 
 STAGE="stage/$STAGE_NAME"
 
-run "rm -rf '$STAGE'"
-run "mkdir -p '$STAGE'"
-run "cp '$BUILD_DIR/vv.exe' '$STAGE/'"
+run rm -rf "$STAGE"
+run mkdir -p "$STAGE"
+run cp "$BUILD_DIR/vv.exe" "$STAGE/"
 # windeployqt copies Qt DLLs + plugins (platforms/, styles/, …) and the MinGW
 # compiler runtime (libgcc/libstdc++/libwinpthread) beside the exe.
-run "windeployqt --compiler-runtime '$STAGE/vv.exe'"
+run windeployqt --compiler-runtime "$STAGE/vv.exe"
 
 # windeployqt resolves the exe's Qt deps but not VTK or other non-Qt deps.
 # Copy every remaining non-system DLL any bundled binary links, looping until
@@ -117,7 +117,7 @@ if [ "$DO_SMOKE" = 1 ]; then
   info "Windows bundle smoke OK"
 fi
 
-run "mkdir -p '$OUT_DIR'"
+run mkdir -p "$OUT_DIR"
 OUT_ABS="$(cd "$OUT_DIR" && pwd)"
 ICON="$REPO_DIR/assets/icons/generated/vv_icon.ico"
 [ -f "$ICON" ] || die "missing $ICON"
@@ -128,30 +128,30 @@ ICON="$REPO_DIR/assets/icons/generated/vv_icon.ico"
 # When unset, packaging proceeds unsigned and just notes it.
 sign() {
   if [ -n "${VV_SIGN_CMD:-}" ]; then
-    run "$VV_SIGN_CMD '$(cygpath -w "$1")'"
+    bash -c "$VV_SIGN_CMD \"\$1\"" vv-sign "$(cygpath -w "$1")"
   fi
 }
 
 # Sign vv.exe *before* it goes into the bundle, so the unpacked app is signed too.
-[ -n "${VV_SIGN_CMD:-}" ] && sign "$STAGE/vv.exe"
+sign "$STAGE/vv.exe"
 
 if [ "$DO_PORTABLE" = 1 ]; then
   stage_win="$(cygpath -w "$(cd "$STAGE" && pwd)")"
   exe_win="$(cygpath -w "$OUT_ABS/$STAGE_NAME.exe")"
   icon_win="$(cygpath -w "$ICON")"
-  run "makensis -V2 \
-    -DVERSION='$APP_VERSION' \
-    -DCACHEKEY='$STAGE_NAME' \
-    -DICON='$icon_win' \
-    -DSTAGE_DIR='$stage_win' \
-    -DOUTFILE='$exe_win' \
-    '$SCRIPT_DIR/vv-portable.nsi'"
+  run makensis -V2 \
+    -DVERSION="$APP_VERSION" \
+    -DCACHEKEY="$STAGE_NAME" \
+    -DICON="$icon_win" \
+    -DSTAGE_DIR="$stage_win" \
+    -DOUTFILE="$exe_win" \
+    "$SCRIPT_DIR/vv-portable.nsi"
   sign "$OUT_DIR/$STAGE_NAME.exe"
   info "Wrote $OUT_DIR/$STAGE_NAME.exe (portable${VV_SIGN_CMD:+, signed})"
 
   if [ "$DO_VERIFY_PORTABLE" = 1 ]; then
     cache="$(cygpath -u "$LOCALAPPDATA")/vv/$STAGE_NAME"
-    run "rm -rf '$cache'"
+    run rm -rf "$cache"
     "$OUT_DIR/$STAGE_NAME.exe" --version >/dev/null 2>&1 || true
     [ -f "$cache/ok.marker" ] || die "portable .exe did not unpack (no $cache/ok.marker)"
     [ -f "$cache/vv.exe" ] || die "portable unpack is missing vv.exe"

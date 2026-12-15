@@ -104,16 +104,19 @@ grep -Fx -- tests/test.cpp "$VV_TEST_LOG" > /dev/null
 
 cat > "$scratch/bin/uname" <<'EOF'
 #!/usr/bin/env bash
-printf 'MINGW64_NT\n'
+printf '%s\n' "$VV_TEST_PLATFORM"
 EOF
 chmod +x "$scratch/bin/uname"
-: > "$VV_TEST_LOG"
-run_helper --no-build --clazy
-if grep -Fx -- tests/StdinTests.cpp "$VV_TEST_LOG" > /dev/null; then
-  printf 'Windows analysis must exclude the Unix-only stdin test target\n' >&2
-  exit 1
-fi
-grep -Fx -- tests/test.cpp "$VV_TEST_LOG" > /dev/null
+for platform in MINGW64_NT UCRT64_NT; do
+  export VV_TEST_PLATFORM="$platform"
+  : > "$VV_TEST_LOG"
+  run_helper --no-build --clazy
+  if grep -Fx -- tests/StdinTests.cpp "$VV_TEST_LOG" > /dev/null; then
+    printf 'Windows analysis must exclude the Unix-only stdin test target\n' >&2
+    exit 1
+  fi
+  grep -Fx -- tests/test.cpp "$VV_TEST_LOG" > /dev/null
+done
 
 export VV_ANALYZER_STATUS=7
 for option in --cppcheck --cppcheck-check --unused-functions --clang-tidy --clang-tidy-check --clazy; do
