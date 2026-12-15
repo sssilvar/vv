@@ -34,6 +34,7 @@ constexpr auto kManifest = "vv-extension.json";
 constexpr auto kUsage =
     "Usage: vv extension install [DIRECTORY]\n"
     "       vv extension install REPOSITORY [SUBDIRECTORY]\n"
+    "       vv extension build [claude|codex|pi]\n"
     "       vv extension list\n"
     "       vv extension run [--overwrite-scalar] NAME|./DIRECTORY INPUT OUTPUT.vtk\n"
     "       By default, duplicate scalar names get a suffix such as -2.";
@@ -310,6 +311,61 @@ struct Run : QObject {
   QProcess process;
 };
 
+int buildExtension(QString agent) {
+  QStringList available;
+  for (const auto& name : {"claude", "codex", "pi"}) {
+    if (!QStandardPaths::findExecutable(name).isEmpty())
+      available << name;
+  }
+  if (available.isEmpty()) {
+    std::cerr << "vv: No coding agent found. Add claude, codex or pi to PATH.\n";
+    return 1;
+  }
+  if (agent.isEmpty() && available.size() > 1) {
+    std::cout << "Choose an agent (" << available.join(", ").toStdString() << "): " << std::flush;
+    std::string choice;
+    std::getline(std::cin, choice);
+    agent = QString::fromStdString(choice).trimmed();
+  } else if (agent.isEmpty()) {
+    agent = available.front();
+  }
+  if (!available.contains(agent)) {
+    std::cerr << "vv: Choose an available agent: " << available.join(", ").toStdString() << '\n';
+    return 1;
+  }
+
+  const QString context =
+      "Help me build a vv mesh extension. Ask what I want it to do and wait for my answer "
+      "before inspecting or editing this project.\n"
+      "Reuse this project's APIs. Give the extension its own directory with a vv-extension.json "
+      R"(manifest like {"name":"my-tool","command":["./tool"]}. Names match [a-z][a-z0-9_-]{0,47}.)"
+      "\nvv runs the command array without a shell in that directory, appending two absolute "
+      "paths for the input and output.vtk. A transform receives a legacy VTK mesh. A reader "
+      "declares \"reads\":[\".example\"] in its manifest and receives the original file. "
+      "For a scalar output, declare \"pointScalar\":\"regions\" or \"cellScalar\":\"regions\" "
+      "and write to the name in VV_SCALAR_NAME so vv can resolve collisions. "
+      "Write a legacy VTK mesh preserving unrelated fields. Report errors on stderr and exit "
+      "nonzero.\n"
+      "Test with vv extension run ./directory INPUT OUTPUT.vtk using a new output path. "
+      "VV_EXECUTABLE points to this vv binary. The command vv extension install directory copies "
+      "the working directory's files without Git. Make sure dependencies and models still resolve "
+      "after installation. Ask before committing or installing.";
+  QProcess session;
+  auto env = QProcessEnvironment::systemEnvironment();
+  env.insert("VV_EXECUTABLE", QCoreApplication::applicationFilePath());
+  session.setProcessEnvironment(env);
+  session.setInputChannelMode(QProcess::ForwardedInputChannel);
+  session.setProcessChannelMode(QProcess::ForwardedChannels);
+  session.start(QStandardPaths::findExecutable(agent), {context});
+  if (!session.waitForStarted() || !session.waitForFinished(-1) ||
+      session.exitStatus() != QProcess::NormalExit) {
+    std::cerr << "vv: " << agent.toStdString() << ": " << session.errorString().toStdString()
+              << '\n';
+    return 1;
+  }
+  return session.exitCode();
+}
+
 QString command(const QStringList& args) {
   if (args.value(0) == "install" && args.size() <= 3)
     return install(args.value(1, "."), args.value(2));
@@ -404,6 +460,8 @@ int runExtensionCommand(int argc, char* argv[]) {
     std::cout << kUsage << '\n';
     return 0;
   }
+  if (args.value(0) == "build" && args.size() <= 2)
+    return buildExtension(args.value(1));
   const auto error = command(args);
   if (error.isEmpty())
     return 0;

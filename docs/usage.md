@@ -41,7 +41,7 @@ Stdin is copied to a temporary file before loading. Only content-recognized form
 
 ## Extensions
 
-Use `vv extension install` with a directory or Git URL. Readers open matching files automatically. Run transforms from the command palette and confirm the result to see it in the current window, or use `vv extension run NAME INPUT OUTPUT.vtk` to write it directly. See [mesh extensions](extensions.md) for examples and the executable interface. To open a mesh named `extension`, pass `./extension`.
+Use `vv extension install` with a directory or Git URL. Readers open matching files automatically. Run transforms from the command palette and confirm the result to see it in the current window, or use `vv extension run NAME INPUT OUTPUT.vtk` to write it directly. See [mesh extensions](extensions.md) for examples, the executable interface and building with a coding agent. To open a mesh named `extension`, pass `./extension`.
 
 ## Updates
 
