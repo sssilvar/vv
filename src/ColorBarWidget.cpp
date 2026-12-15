@@ -1,29 +1,21 @@
 #include "ColorBarWidget.h"
 
-#include "ColorPanel.h"
 #include "Colormaps.h"
 #include "OverlayStyle.h"
 
 #include <QActionGroup>
-#include <QColorDialog>
 #include <QDoubleValidator>
 #include <QFontMetricsF>
-#include <QGridLayout>
 #include <QHelpEvent>
-#include <QLabel>
 #include <QLinearGradient>
 #include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QPen>
-#include <QPixmap>
 #include <QRegion>
 #include <QStringList>
-#include <QToolButton>
 #include <QToolTip>
-#include <QWidgetAction>
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -75,20 +67,6 @@ constexpr int kFullPanelHeight = 400;
 constexpr int kCompactPanelWidth = 260;
 constexpr int kCompactPanelHeight = 160;
 
-constexpr int kSwatchColumns = 10;
-constexpr std::array<QRgb, kSwatchColumns> kVividSwatches = {
-    0xFF0000,
-    0xFF8000,
-    0xFFFF00,
-    0x80FF00,
-    0x00C000,
-    0x00FFFF,
-    0x0080FF,
-    0x0000FF,
-    0x8000FF,
-    0xFF00FF,
-};
-
 } // namespace
 
 LegendForm legendFormFor(const QSize& panel) {
@@ -101,7 +79,7 @@ LegendForm legendFormFor(const QSize& panel) {
   return LegendForm::Minimal;
 }
 
-ColorBarWidget::ColorBarWidget(QWidget* parent) : QWidget(parent) {
+ColorBarWidget::ColorBarWidget(QWidget* parent) : ColorControl(parent) {
   setMouseTracking(true);
   setCursor(Qt::ArrowCursor);
   // Presses and wheel turns on the card must not reach the viewport behind it.
@@ -199,11 +177,11 @@ void ColorBarWidget::setColormap(const ColormapChoice& colormap) {
   update();
 }
 
-void ColorBarWidget::setForm(LegendForm form) {
-  if (form == form_) {
+void ColorBarWidget::setForm(LegendForm value) {
+  if (value == form_) {
     return;
   }
-  form_ = form;
+  form_ = value;
   hoverEntry_ = -1;
   updateValueColumns();
   updateGeometry();
@@ -638,7 +616,7 @@ QRectF ColorBarWidget::swatchRect(const CategoryLayout& layout, int entry) const
   return {target.left() + 6.0, target.center().y() - side / 2.0, side, side};
 }
 
-int ColorBarWidget::categoryAt(const CategoryLayout& layout, const QPointF& pos) const {
+int ColorBarWidget::categoryAt(const CategoryLayout& layout, const QPointF& pos) {
   for (size_t i = 0; i < layout.entries.size(); ++i) {
     if (layout.entries[i].contains(pos))
       return static_cast<int>(i);
@@ -832,9 +810,7 @@ void ColorBarWidget::paintEvent(QPaintEvent*) {
               : sampleColormap(*colormap_.map,
                                (std::clamp(value, clipMin_, clipMax_) - clipMin_) / clipSpan,
                                colormap_.reversed);
-      return QColor::fromRgbF(static_cast<QColorComponent>(rgb[0]),
-                              static_cast<QColorComponent>(rgb[1]),
-                              static_cast<QColorComponent>(rgb[2]));
+      return overlay::toQColor(rgb);
     };
     const double span = std::max(globalMax_ - globalMin_, 1e-12);
     for (int i = 0; i <= kStops; ++i) {
@@ -907,28 +883,6 @@ void ColorBarWidget::paintEvent(QPaintEvent*) {
   }
 }
 
-void ColorBarWidget::showCategoryMenu(int entry, const QPoint& globalPos) {
-  // The menu runs its own event loop, which may replace the entries: copy this
-  // one and recheck the index afterwards.
-  const auto [label, color] = catEntries_[static_cast<size_t>(entry)];
-  const std::optional<CategoryMenuPick> pick =
-      execCategoryMenu(this, label, color, globalPos, palettes_, currentPalette_);
-  if (!pick || static_cast<size_t>(entry) >= catEntries_.size()) {
-    return;
-  }
-  switch (pick->kind) {
-  case CategoryMenuPick::Kind::Color:
-    emit categoryColorChanged(entry, pick->color);
-    break;
-  case CategoryMenuPick::Kind::Reset:
-    emit categoryColorChanged(entry, std::nullopt);
-    break;
-  case CategoryMenuPick::Kind::Palette:
-    emit paletteChosen(pick->palette);
-    break;
-  }
-}
-
 void ColorBarWidget::showOverflowMenu(const CategoryLayout& layout, const QPoint& globalPos) {
   QMenu menu(this);
   overlay::styleMenu(&menu);
@@ -940,10 +894,7 @@ void ColorBarWidget::showOverflowMenu(const CategoryLayout& layout, const QPoint
     }
   }
   if (QAction* chosen = menu.exec(globalPos)) {
-    const int entry = chosen->data().toInt();
-    if (entry >= 0 && static_cast<size_t>(entry) < catEntries_.size()) {
-      showCategoryMenu(entry, globalPos);
-    }
+    showCategoryMenu(chosen->data().toInt(), globalPos);
   }
 }
 
@@ -951,33 +902,28 @@ void ColorBarWidget::showColormapMenu(const QPoint& globalPos) {
   QMenu menu(this);
   overlay::styleMenu(&menu);
   QActionGroup choices(&menu);
-  for (const ColormapGroup group :
-       {ColormapGroup::Sequential, ColormapGroup::Diverging, ColormapGroup::Cyclic}) {
-    QMenu* section = menu.addMenu(colormapGroupName(group));
-    overlay::styleMenu(section);
-    for (const Colormap& map : colormaps()) {
-      if (map.group != group) {
-        continue;
-      }
-      QAction* action = section->addAction(
-          QString::fromUtf8(map.label.data(), static_cast<int>(map.label.size())));
-      action->setCheckable(true);
-      choices.addAction(action);
-      action->setChecked(&map == colormap_.map);
-      connect(action, &QAction::triggered, this, [this, id = map.id]() {
-        emit colormapChosen(QString::fromUtf8(id.data(), static_cast<int>(id.size())),
-                            colormap_.reversed);
-      });
+  QMenu* section = nullptr;
+  const auto& maps = colormaps();
+  for (size_t index = 0; index < maps.size(); ++index) {
+    const auto& map = maps[index];
+    if (index == 0 || map.group != maps[index - 1].group) {
+      section = menu.addMenu(colormapGroupName(map.group));
+      overlay::styleMenu(section);
     }
+    QAction* action = section->addAction(overlay::fromView(map.label));
+    action->setCheckable(true);
+    choices.addAction(action);
+    action->setChecked(&map == colormap_.map);
+    connect(action, &QAction::triggered, this, [this, id = map.id]() {
+      emit colormapChosen(overlay::fromView(id), colormap_.reversed);
+    });
   }
   menu.addSeparator();
   QAction* reverse = menu.addAction(QStringLiteral("Reverse"));
   reverse->setCheckable(true);
   reverse->setChecked(colormap_.reversed);
   connect(reverse, &QAction::triggered, this, [this](bool checked) {
-    emit colormapChosen(
-        QString::fromUtf8(colormap_.map->id.data(), static_cast<int>(colormap_.map->id.size())),
-        checked);
+    emit colormapChosen(overlay::fromView(colormap_.map->id), checked);
   });
   menu.exec(globalPos);
 }
@@ -1122,124 +1068,6 @@ void ColorBarWidget::leaveEvent(QEvent* ev) {
   setCursor(Qt::ArrowCursor);
   update();
   QWidget::leaveEvent(ev);
-}
-
-QIcon paletteIcon(const std::vector<QColor>& colors, const QSize& size) {
-  QIcon icon;
-  if (colors.empty()) {
-    return icon;
-  }
-  for (const int scale : {1, 2, 3}) {
-    QPixmap pixmap(size * scale);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    QPainterPath clip;
-    clip.addRoundedRect(QRectF(pixmap.rect()), 3.0 * scale, 3.0 * scale);
-    painter.setClipPath(clip);
-    const double width = static_cast<double>(pixmap.width()) / static_cast<double>(colors.size());
-    for (size_t i = 0; i < colors.size(); ++i) {
-      // Each band reaches the next one's start, so no seam shows between them.
-      painter.fillRect(QRectF(static_cast<double>(i) * width, 0.0, width + 1.0, pixmap.height()),
-                       colors[i]);
-    }
-    painter.end();
-    icon.addPixmap(pixmap);
-  }
-  return icon;
-}
-
-std::optional<CategoryMenuPick> execCategoryMenu(QWidget* parent,
-                                                 const QString& label,
-                                                 const QColor& current,
-                                                 const QPoint& globalPos,
-                                                 const std::vector<PaletteOption>& palettes,
-                                                 const QString& currentPalette) {
-  const QString title = QStringLiteral("Color for ") + label;
-  QMenu menu(parent);
-  overlay::styleMenu(&menu);
-  menu.setStyleSheet(menu.styleSheet() +
-                     QStringLiteral("QLabel { color: %1; }"
-                                    "QToolButton { border: 2px solid #4A4A4A; border-radius: 4px; }"
-                                    "QToolButton:hover { border-color: #B0B0B0; }"
-                                    "QToolButton:checked { border-color: white; }")
-                         .arg(overlay::css(overlay::kTextSecondary)));
-
-  auto* panel = new QWidget(&menu);
-  auto* grid = new QGridLayout(panel);
-  grid->setContentsMargins(12, 6, 12, 6);
-  grid->setSpacing(6);
-  auto* heading = new QLabel(title, panel);
-  heading->setAlignment(Qt::AlignHCenter);
-  grid->addWidget(heading, 0, 0, 1, kSwatchColumns);
-
-  QColor picked;
-  const auto addSwatch = [&](int row, int column, const QColor& color) {
-    auto* swatch = new QToolButton(panel);
-    swatch->setCheckable(true);
-    swatch->setChecked(color == current);
-    swatch->setFixedSize(22, 22);
-    swatch->setToolTip(color.name());
-    swatch->setStyleSheet(QStringLiteral("QToolButton { background: %1; }").arg(color.name()));
-    QObject::connect(swatch, &QToolButton::clicked, &menu, [&picked, &menu, color]() {
-      picked = color;
-      menu.close();
-    });
-    grid->addWidget(swatch, row + 1, column);
-  };
-  const std::vector<std::array<double, 3>>& tab20 = findCategoryPalette("tab20")->colors;
-  const auto tab20Color = [&tab20](int index) {
-    const std::array<double, 3>& rgb = tab20[static_cast<size_t>(index)];
-    return QColor::fromRgbF(static_cast<QColorComponent>(rgb[0]),
-                            static_cast<QColorComponent>(rgb[1]),
-                            static_cast<QColorComponent>(rgb[2]));
-  };
-  for (int column = 0; column < kSwatchColumns; ++column) {
-    addSwatch(0, column, tab20Color(2 * column));
-    addSwatch(1, column, tab20Color(2 * column + 1));
-    addSwatch(2, column, QColor(kVividSwatches[static_cast<size_t>(column)]));
-    const auto grey = static_cast<QColorComponent>(1.0 - column / (kSwatchColumns - 1.0));
-    addSwatch(3, column, QColor::fromRgbF(grey, grey, grey));
-  }
-
-  auto* swatches = new QWidgetAction(&menu);
-  swatches->setDefaultWidget(panel);
-  menu.addAction(swatches);
-  menu.addSeparator();
-  const QAction* more = menu.addAction(QStringLiteral("More colors…"));
-  const QAction* reset = menu.addAction(QStringLiteral("Reset to default"));
-  std::vector<std::pair<const QAction*, QString>> paletteActions;
-  if (!palettes.empty()) {
-    menu.addSeparator();
-    QMenu* submenu = menu.addMenu(QStringLiteral("Palette"));
-    overlay::styleMenu(submenu);
-    auto* choices = new QActionGroup(submenu);
-    for (const PaletteOption& palette : palettes) {
-      QAction* action = submenu->addAction(palette.label);
-      action->setToolTip(palette.detail);
-      action->setCheckable(true);
-      choices->addAction(action);
-      action->setChecked(palette.id == currentPalette);
-      paletteActions.emplace_back(action, palette.id);
-    }
-    submenu->setToolTipsVisible(true);
-  }
-  const QAction* chosen = menu.exec(globalPos);
-  if (chosen == more) {
-    picked = QColorDialog::getColor(current, parent, title);
-  }
-  if (chosen == reset) {
-    return CategoryMenuPick{CategoryMenuPick::Kind::Reset, {}, {}};
-  }
-  for (const auto& [action, id] : paletteActions) {
-    if (chosen == action) {
-      return CategoryMenuPick{CategoryMenuPick::Kind::Palette, {}, id};
-    }
-  }
-  if (picked.isValid()) {
-    return CategoryMenuPick{CategoryMenuPick::Kind::Color, picked, {}};
-  }
-  return std::nullopt;
 }
 
 QImage snapshotWithLegends(QImage frame,

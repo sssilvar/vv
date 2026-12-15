@@ -9,9 +9,9 @@
 // partial trace already spans the whole timeline and sharpens as the rest arrive.
 class ProbeTrace {
 public:
-  // frames unread frames; 0 empties the trace.
-  void reset(int frames) {
-    const auto count = static_cast<size_t>(frames > 0 ? frames : 0);
+  // Start a trace with all frames unread. Zero clears it.
+  void reset(int frameCount) {
+    const auto count = static_cast<size_t>(frameCount > 0 ? frameCount : 0);
     values_.assign(count, std::nullopt);
     order_.clear();
     order_.reserve(count);
@@ -19,7 +19,7 @@ public:
     if (count == 0) {
       return;
     }
-    const int last = frames - 1;
+    const int last = frameCount - 1;
     order_.push_back(0);
     if (last > 0) {
       order_.push_back(last);

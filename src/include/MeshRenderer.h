@@ -163,7 +163,7 @@ public:
   // Fields of the pane shown top to bottom in a column right of its first tile while it is
   // Single, which then takes the left half; at most kMaxReferences, and empty for none.
   // False, changing nothing, for a field the pane does not carry.
-  bool setReferences(size_t pane, std::vector<size_t> fields);
+  bool setReferences(size_t pane, std::vector<size_t> references);
   // While linked, showing a field in one pane shows it in every pane whose file has it,
   // and plain geometry in every Single pane; modes stay each pane's own.
   void setFieldsLinked(bool linked) {
@@ -270,7 +270,7 @@ private:
     vtkSmartPointer<vtkFeatureEdges> borders;    // open borders; polydata only
   };
   struct PinMarker {
-    size_t actor;
+    size_t actor = 0;
     vtkSmartPointer<vtkActor> marker;
   };
   struct LabelColoring {

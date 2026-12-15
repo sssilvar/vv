@@ -1,66 +1,21 @@
 #pragma once
 
-#include "Colormaps.h"
+#include "ColorControl.h"
 
 #include <QColor>
 #include <QContextMenuEvent>
 #include <QFont>
-#include <QIcon>
 #include <QImage>
 #include <QLineEdit>
 #include <QMouseEvent>
-#include <QObject>
 #include <QPointF>
 #include <QRectF>
 #include <QSize>
 #include <QString>
 #include <QWidget>
-#include <QtGlobal>
 #include <array>
-#include <optional>
 #include <utility>
 #include <vector>
-
-// Component type of QColor's *F() API: float in Qt 6, qreal (double) in Qt 5.
-using QColorComponent = decltype(std::declval<QColor>().redF());
-
-// QMouseEvent::localPos() is deprecated in Qt 6, position() absent in Qt 5.
-inline QPointF mouseLocalPos(const QMouseEvent* ev) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-  return ev->position();
-#else
-  return ev->localPos();
-#endif
-}
-
-/// A palette a categorical field can take, as the Color panel and the legend's menu offer it.
-struct PaletteOption {
-  QString id; // a CategoryPalette id, or kCustomPaletteId
-  QString label;
-  QString detail;             // for its tooltip
-  std::vector<QColor> colors; // the field's first categories under it
-};
-
-/// colors side by side in a rounded rect of size.
-QIcon paletteIcon(const std::vector<QColor>& colors, const QSize& size);
-
-/// What was picked in a category's color menu.
-struct CategoryMenuPick {
-  enum class Kind { Color, Reset, Palette };
-  Kind kind = Kind::Color;
-  QColor color;    // Kind::Color
-  QString palette; // Kind::Palette: a PaletteOption id
-};
-
-/// Runs the color menu of the category named label, now colored current, at globalPos:
-/// swatches, More colors…, Reset to default and, unless palettes is empty, a Palette
-/// submenu with currentPalette checked. std::nullopt when it closes without a pick.
-std::optional<CategoryMenuPick> execCategoryMenu(QWidget* parent,
-                                                 const QString& label,
-                                                 const QColor& current,
-                                                 const QPoint& globalPos,
-                                                 const std::vector<PaletteOption>& palettes,
-                                                 const QString& currentPalette);
 
 /// How much a legend shows, from the whole card down to a strip for a small tile.
 enum class LegendForm {
@@ -83,17 +38,12 @@ LegendForm legendFormFor(const QSize& panel);
 ///
 /// The compact and minimal forms show what fits: categories as chips or swatches, with a
 /// +N chip whose tooltip lists the rest.
-class ColorBarWidget : public QWidget {
+class ColorBarWidget : public ColorControl {
   Q_OBJECT
   friend class ViewerTests;
   friend class UiTests; // reads handle positions to drive them with simulated input
 
 public:
-  enum class Bound { Lower, Upper };
-  Q_ENUM(Bound)
-  enum class ValueFormat { Rounded, Exact };
-  Q_ENUM(ValueFormat)
-
   explicit ColorBarWidget(QWidget* parent = nullptr);
   ~ColorBarWidget() override;
 
@@ -127,7 +77,7 @@ public:
   /// the mesh is drawn with them.
   void setColormap(const ColormapChoice& colormap);
 
-  void setForm(LegendForm form);
+  void setForm(LegendForm value);
   LegendForm form() const {
     return form_;
   }
@@ -147,21 +97,6 @@ public:
 
 signals:
   void sizeHintChanged();
-
-  /// Emitted whenever the user moves a handle or edits a value.
-  void clipRangeChanged(double lower, double upper);
-
-  void clipValueFormatChanged(ColorBarWidget::Bound bound, ColorBarWidget::ValueFormat format);
-
-  void colormapChosen(const QString& id, bool reversed);
-
-  /// Emitted when the user picks a color for a categorical swatch, or
-  /// std::nullopt to reset it to its default. entry indexes the list passed to
-  /// setCategorical, which the owner calls again to show the new color.
-  void categoryColorChanged(int entry, const std::optional<QColor>& color);
-
-  /// Emitted when the user picks a palette in a category's menu; id is a PaletteOption id.
-  void paletteChosen(const QString& id);
 
 protected:
   bool event(QEvent* event) override;
@@ -185,10 +120,6 @@ private:
   bool categorical_ = false;
   LegendForm form_ = LegendForm::Full;
   ColormapChoice colormap_;
-  std::vector<std::pair<QString, QColor>> catEntries_; // (label, color), ascending value
-  std::vector<PaletteOption> palettes_;
-  QString currentPalette_;
-
   enum Handle { None, Lower, Upper };
   Handle dragHandle_ = None;
   Handle hoverHandle_ = None;
@@ -231,10 +162,9 @@ private:
   CategoryLayout flowCategories(const QRectF& body, int maxRows) const;
   double chipWidth(int entry) const;
   QRectF swatchRect(const CategoryLayout& layout, int entry) const;
-  int categoryAt(const CategoryLayout& layout, const QPointF& pos) const; // -1 outside every one
+  static int categoryAt(const CategoryLayout& layout, const QPointF& pos); // -1 outside
   QString hiddenCategories(const CategoryLayout& layout) const;
 
-  void showCategoryMenu(int entry, const QPoint& globalPos);
   void showColormapMenu(const QPoint& globalPos);
   void showOverflowMenu(const CategoryLayout& layout, const QPoint& globalPos);
   void setClipValue(Handle handle, double value);

@@ -1,6 +1,5 @@
 #include "PlaybackBar.h"
 
-#include "ColorBarWidget.h"
 #include "LucideIcon.h"
 #include "OverlayStyle.h"
 #include "ScalarPager.h"
@@ -384,12 +383,7 @@ PlaybackBar::PlaybackBar(std::vector<double> times, QWidget* parent) : QWidget(p
     times.push_back(0.0);
   }
   numSteps_ = static_cast<int>(times.size());
-  setObjectName("playbackBar");
-  setAttribute(Qt::WA_StyledBackground, true);
-  // A press on the bar's padding must not reach the viewport and start a rotation.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
+  overlay::setupOverlay(this, QStringLiteral("playbackBar"));
   setFixedHeight(kBarHeight);
   setStyleSheet(
       QStringLiteral(

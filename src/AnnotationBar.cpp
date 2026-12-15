@@ -144,30 +144,17 @@ bool strokeReleaseMissed(QEvent::Type type, Qt::MouseButton button, Qt::MouseBut
 }
 
 AnnotationBar::AnnotationBar(QWidget* parent) : QWidget(parent) {
-  setObjectName("annotationBar");
-  setAttribute(Qt::WA_StyledBackground, true);
-  // A press on the bar's padding must not reach the viewport and paint or rotate.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
+  overlay::setupOverlay(this, QStringLiteral("annotationBar"));
   setStyleSheet(
       overlay::panelStyleSheet(objectName()) +
-      QStringLiteral(
-          "QLabel#annotationArray { font-size: 12px; }"
-          "QLabel#annotationRings { color: %1; font-size: 12px; }"
-          "QToolButton#panelSegment { padding: 3px 8px; }"
-          "QToolButton#annotationSave, QToolButton#annotationCompare { font-size: 12px;"
-          "  padding: 0 10px 0 6px; }"
-          "QToolButton#annotationCompare::menu-indicator { image: none; width: 0; }"
-          "QFrame#annotationSeparator { background: %4; }"
-          "QSlider::groove:horizontal { height: 4px; background: %2; border-radius: 2px; }"
-          "QSlider::handle:horizontal { width: 12px; margin: -5px 0; border-radius: 6px;"
-          "  background: %1; }"
-          "QSlider::sub-page:horizontal { background: %3; border-radius: 2px; }")
-          .arg(overlay::css(overlay::kText),
-               overlay::css(overlay::kSelectedBorder),
-               overlay::css(overlay::kAccent),
-               overlay::css(overlay::kSurfaceBorder)));
+      QStringLiteral("QLabel#annotationArray { font-size: 12px; }"
+                     "QLabel#annotationRings { color: %1; font-size: 12px; }"
+                     "QToolButton#panelSegment { padding: 3px 8px; }"
+                     "QToolButton#annotationSave, QToolButton#annotationCompare { font-size: 12px;"
+                     "  padding: 0 10px 0 6px; }"
+                     "QToolButton#annotationCompare::menu-indicator { image: none; width: 0; }"
+                     "QFrame#annotationSeparator { background: %2; }")
+          .arg(overlay::css(overlay::kText), overlay::css(overlay::kSurfaceBorder)));
 
   rows_ = new QVBoxLayout(this);
   rows_->setContentsMargins(kPadding + 4, kPadding, kPadding, kPadding);

@@ -634,17 +634,17 @@ void MeshRenderer::stepPane(size_t pane, int step) {
             target.mode == PaneMode::Single ? page - 1 : page * static_cast<int>(target.pageSize));
 }
 
-bool MeshRenderer::setReferences(size_t pane, std::vector<size_t> fields) {
-  if (pane >= panes_.size() || fields.size() > kMaxReferences) {
+bool MeshRenderer::setReferences(size_t pane, std::vector<size_t> references) {
+  if (pane >= panes_.size() || references.size() > kMaxReferences) {
     return false;
   }
   const std::vector<size_t>& carried = panes_[pane].fields;
-  if (std::any_of(fields.begin(), fields.end(), [&carried](size_t field) {
+  if (std::any_of(references.begin(), references.end(), [&carried](size_t field) {
         return std::find(carried.begin(), carried.end(), field) == carried.end();
       })) {
     return false;
   }
-  panes_[pane].references = std::move(fields);
+  panes_[pane].references = std::move(references);
   layout();
   render();
   return true;
@@ -1025,8 +1025,11 @@ bool MeshRenderer::setOutOfRange(size_t field, OutOfRange outside) {
 
 // cppcheck-suppress passedByValue symbolName=id
 bool MeshRenderer::setCategoryPalette(size_t field, std::string_view id) {
-  return field < fields_.size() && fields_[field].analysis.categorical &&
-         pickPalette(fields_[field].analysis.coloring, id) && retable(field);
+  if (field >= fields_.size() || !fields_[field].analysis.categorical ||
+      !pickPalette(fields_[field].analysis.coloring, id)) {
+    return false;
+  }
+  return retable(field);
 }
 
 bool MeshRenderer::setCategoryColor(size_t field,
@@ -1203,7 +1206,7 @@ void MeshRenderer::applySurfaceLook() {
     vtkProperty* property = context.actors[i]->GetProperty();
     property->SetRepresentation(style == SurfaceStyle::Wireframe ? VTK_WIREFRAME : VTK_SURFACE);
     property->SetEdgeVisibility(style == SurfaceStyle::SolidWithEdges ? 1 : 0);
-#if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 3, 0)
+#if VTK_MAJOR_VERSION > 9 || (VTK_MAJOR_VERSION == 9 && VTK_MINOR_VERSION >= 3)
     // Black blended halfway into the surface reads on light and dark colormap ends.
     property->SetEdgeColor(0.0, 0.0, 0.0);
     property->SetEdgeOpacity(0.45);

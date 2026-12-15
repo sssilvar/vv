@@ -1,6 +1,5 @@
 #include "ColorPanel.h"
 
-#include "ColorBarWidget.h"
 #include "OverlayStyle.h"
 
 #include <QAbstractButton>
@@ -15,22 +14,18 @@
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
-#include <QLinearGradient>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
 #include <QScrollArea>
-#include <QScrollBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <optional>
-#include <string_view>
-#include <tuple>
 #include <utility>
 
 namespace {
@@ -53,18 +48,17 @@ constexpr double kKnobWidth = 10.0;
 constexpr double kKnobHeight = 16.0;
 constexpr double kHandleTolerance = 8.0;
 
-QString fromView(std::string_view text) {
-  return QString::fromUtf8(text.data(), static_cast<int>(text.size()));
-}
-
-QColor toQColor(const std::array<double, 3>& rgb) {
-  return QColor::fromRgbF(static_cast<QColorComponent>(rgb[0]),
-                          static_cast<QColorComponent>(rgb[1]),
-                          static_cast<QColorComponent>(rgb[2]));
-}
-
-QString formatBound(double value) {
-  return QString::number(value, 'g', 6);
+QAbstractButton* addTile(QGridLayout* grid, QButtonGroup* group, size_t index) {
+  auto* button = new QToolButton(grid->parentWidget());
+  button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+  button->setIconSize(kGradientSize);
+  button->setFixedSize(kButtonWidth, kButtonHeight);
+  button->setCheckable(true);
+  button->setFocusPolicy(Qt::NoFocus);
+  const int slot = grid->count();
+  grid->addWidget(button, slot / kColumns, slot % kColumns);
+  group->addButton(button, static_cast<int>(index));
+  return button;
 }
 
 // A category's color as a small rounded square, then the gap before its label; the rim
@@ -89,40 +83,6 @@ QIcon categorySwatch(const QColor& color) {
 }
 
 } // namespace
-
-QString colormapGroupName(ColormapGroup group) {
-  switch (group) {
-  case ColormapGroup::Sequential:
-    return QStringLiteral("Sequential");
-  case ColormapGroup::Diverging:
-    return QStringLiteral("Diverging");
-  case ColormapGroup::Cyclic:
-    return QStringLiteral("Cyclic");
-  }
-  return {};
-}
-
-QIcon colormapIcon(const Colormap& colormap, bool reversed, const QSize& size) {
-  constexpr int kStops = 32;
-  QIcon icon;
-  for (const int scale : {1, 2, 3}) {
-    QPixmap pixmap(size * scale);
-    pixmap.fill(Qt::transparent);
-    QLinearGradient gradient(0.0, 0.0, pixmap.width(), 0.0);
-    for (int i = 0; i <= kStops; ++i) {
-      const double t = static_cast<double>(i) / kStops;
-      gradient.setColorAt(t, toQColor(sampleColormap(colormap, t, reversed)));
-    }
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(gradient);
-    painter.drawRoundedRect(QRectF(pixmap.rect()), 3.0 * scale, 3.0 * scale);
-    painter.end();
-    icon.addPixmap(pixmap);
-  }
-  return icon;
-}
 
 RangeHistogram::RangeHistogram(QWidget* parent) : QWidget(parent) {
   setMouseTracking(true);
@@ -203,7 +163,7 @@ void RangeHistogram::paintEvent(QPaintEvent*) {
       const double left = plot.left() + static_cast<double>(i) * barWidth;
       const double center = xToValue(left + barWidth / 2.0);
       const bool inside = center >= clip_[0] && center <= clip_[1];
-      p.setBrush(inside ? toQColor(sampleColormap(
+      p.setBrush(inside ? overlay::toQColor(sampleColormap(
                               *colormap_.map, (center - clip_[0]) / clipSpan, colormap_.reversed))
                         : dimmed);
       // An occupied bin keeps at least a sliver, so a sparse tail stays visible.
@@ -276,13 +236,8 @@ void RangeHistogram::leaveEvent(QEvent* event) {
   QWidget::leaveEvent(event);
 }
 
-ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
-  setObjectName("colorPanel");
-  setAttribute(Qt::WA_StyledBackground, true);
-  // A press on the panel's padding must not reach the viewport and start a rotation.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
+ColorPanel::ColorPanel(QWidget* parent) : ColorControl(parent) {
+  overlay::setupOverlay(this, QStringLiteral("colorPanel"));
   setStyleSheet(
       overlay::panelStyleSheet(objectName()) +
       QStringLiteral(
@@ -303,13 +258,7 @@ ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
   // Scrolls only when the viewport is too short for the whole panel.
   auto* frame = new QVBoxLayout(this);
   frame->setContentsMargins(1, 1, 1, 1);
-  scroll_ = new QScrollArea(this);
-  scroll_->setObjectName("colorPanelScroll");
-  scroll_->setFrameShape(QFrame::NoFrame);
-  scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll_->setWidgetResizable(true);
-  scroll_->setFocusPolicy(Qt::NoFocus);
-  scroll_->viewport()->setAutoFillBackground(false);
+  scroll_ = overlay::panelScrollArea(this, QStringLiteral("colorPanelScroll"));
   auto* content = new QWidget(scroll_);
   content->setObjectName("colorPanelContent");
   frame->addWidget(scroll_);
@@ -336,13 +285,13 @@ ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
   column->addLayout(header);
 
   // A continuous field's sections, then a categorical field's; one of them shows.
-  const auto addKind = [&]() {
-    auto* kind = new QWidget(content);
+  const auto addKind = [&](QWidget*& kind) {
+    kind = new QWidget(content);
     auto* sections = new QVBoxLayout(kind);
     sections->setContentsMargins(0, 0, 0, 0);
     sections->setSpacing(kSpacing);
     column->addWidget(kind);
-    return std::pair{kind, sections};
+    return sections;
   };
   const auto addSection = [](QVBoxLayout* sections, const QString& name) {
     sections->addSpacing(kSpacing);
@@ -354,27 +303,24 @@ ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
     sections->addLayout(row);
     return row;
   };
-  QVBoxLayout* continuousSections = nullptr;
-  QVBoxLayout* categoricalSections = nullptr;
-  std::tie(continuous_, continuousSections) = addKind();
-  std::tie(categorical_, categoricalSections) = addKind();
-  categorical_->setVisible(false);
+  const auto addGrid = [&](QVBoxLayout* sections, const QString& titleText) {
+    addSection(sections, titleText);
+    auto* grid = new QGridLayout;
+    grid->setSpacing(kSpacing);
+    // A short group keeps the columns of a full one.
+    grid->setAlignment(Qt::AlignLeft);
+    sections->addLayout(grid);
+    return grid;
+  };
+  auto* continuousSections = addKind(continuous_);
+  auto* categoricalSections = addKind(categorical_);
+  categorical_->hide();
 
-  addSection(categoricalSections, QStringLiteral("Palette"));
-  paletteGrid_ = new QGridLayout;
-  paletteGrid_->setSpacing(kSpacing);
-  paletteGrid_->setAlignment(Qt::AlignLeft);
-  categoricalSections->addLayout(paletteGrid_);
+  paletteGrid_ = addGrid(categoricalSections, QStringLiteral("Palette"));
   paletteTiles_ = new QButtonGroup(this);
 
   addSection(categoricalSections, QStringLiteral("Categories"));
-  categoryScroll_ = new QScrollArea(categorical_);
-  categoryScroll_->setObjectName("colorPanelCategories");
-  categoryScroll_->setFrameShape(QFrame::NoFrame);
-  categoryScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  categoryScroll_->setWidgetResizable(true);
-  categoryScroll_->setFocusPolicy(Qt::NoFocus);
-  categoryScroll_->viewport()->setAutoFillBackground(false);
+  categoryScroll_ = overlay::panelScrollArea(categorical_, QStringLiteral("colorPanelCategories"));
   auto* categoryList = new QWidget(categoryScroll_);
   categoryList->setObjectName("colorPanelCategoryList");
   categoryGrid_ = new QGridLayout(categoryList);
@@ -385,31 +331,13 @@ ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
   categoricalSections->addWidget(categoryScroll_);
 
   buttons_ = new QButtonGroup(this);
-  const std::vector<Colormap>& colormapList = colormaps();
-  for (const ColormapGroup group :
-       {ColormapGroup::Sequential, ColormapGroup::Diverging, ColormapGroup::Cyclic}) {
-    addSection(continuousSections, colormapGroupName(group));
-    auto* grid = new QGridLayout;
-    grid->setSpacing(kSpacing);
-    // Left-aligned, so a short group keeps the columns of a full one.
-    grid->setAlignment(Qt::AlignLeft);
-    continuousSections->addLayout(grid);
-    int slot = 0;
-    for (size_t index = 0; index < colormapList.size(); ++index) {
-      if (colormapList[index].group != group) {
-        continue;
-      }
-      auto* button = new QToolButton(continuous_);
-      button->setText(fromView(colormapList[index].label));
-      button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-      button->setIconSize(kGradientSize);
-      button->setFixedSize(kButtonWidth, kButtonHeight);
-      button->setCheckable(true);
-      button->setFocusPolicy(Qt::NoFocus);
-      grid->addWidget(button, slot / kColumns, slot % kColumns);
-      buttons_->addButton(button, static_cast<int>(index));
-      ++slot;
+  const auto& maps = colormaps();
+  QGridLayout* grid = nullptr;
+  for (size_t index = 0; index < maps.size(); ++index) {
+    if (index == 0 || maps[index].group != maps[index - 1].group) {
+      grid = addGrid(continuousSections, colormapGroupName(maps[index].group));
     }
+    addTile(grid, buttons_, index)->setText(overlay::fromView(maps[index].label));
   }
   buttons_->button(0)->setChecked(true);
   updatePreviews();
@@ -441,7 +369,7 @@ ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
     // The fields share whatever width the colormap grid leaves, never widening the panel.
     edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     edit->setMinimumWidth(48);
-    connect(edit, &QLineEdit::editingFinished, this, [this]() { commitBounds(); });
+    connect(edit, &QLineEdit::editingFinished, this, &ColorPanel::commitBounds);
     bounds->addWidget(edit, 1);
     return edit;
   };
@@ -471,21 +399,20 @@ ColorPanel::ColorPanel(QWidget* parent) : QWidget(parent) {
   connect(paletteTiles_, &QButtonGroup::idClicked, this, [this](int id) {
     emit paletteChosen(paletteIds_[static_cast<size_t>(id)]);
   });
-  connect(buttons_, &QButtonGroup::idClicked, this, [this](int id) {
-    emit colormapChosen(fromView(colormaps()[static_cast<size_t>(id)].id), reverse_->isChecked());
-  });
-  connect(reverse_, &QCheckBox::toggled, this, [this]() { updatePreviews(); });
-  connect(reverse_, &QCheckBox::clicked, this, [this](bool reversed) {
-    emit colormapChosen(fromView(colormaps()[static_cast<size_t>(buttons_->checkedId())].id),
-                        reversed);
-  });
+  const auto chooseColormap = [this]() {
+    const auto& map = colormaps()[static_cast<size_t>(buttons_->checkedId())];
+    emit colormapChosen(overlay::fromView(map.id), reverse_->isChecked());
+  };
+  connect(buttons_, &QButtonGroup::idClicked, this, chooseColormap);
+  connect(reverse_, &QCheckBox::toggled, this, &ColorPanel::updatePreviews);
+  connect(reverse_, &QCheckBox::clicked, this, chooseColormap);
   connect(outside_, &QButtonGroup::idClicked, this, [this](int id) {
     emit outOfRangeChosen(static_cast<OutOfRange>(id));
   });
   connect(dataRange, &QToolButton::clicked, this, [this]() {
     applyClip(histogram_->range()[0], histogram_->range()[1]);
-    emit clipValueFormatChanged(ColorBarWidget::Bound::Lower, ColorBarWidget::ValueFormat::Rounded);
-    emit clipValueFormatChanged(ColorBarWidget::Bound::Upper, ColorBarWidget::ValueFormat::Rounded);
+    emit clipValueFormatChanged(Bound::Lower, ValueFormat::Rounded);
+    emit clipValueFormatChanged(Bound::Upper, ValueFormat::Rounded);
   });
   connect(histogram_, &RangeHistogram::clipRangeChanged, this, [this](double lower, double upper) {
     showBounds(TypedText::Replace);
@@ -529,16 +456,7 @@ void ColorPanel::setCategories(const std::vector<PaletteOption>& palettes,
     const PaletteOption& palette = palettes[index];
     QAbstractButton* tile = paletteTiles_->button(static_cast<int>(index));
     if (!tile) {
-      auto* button = new QToolButton(categorical_);
-      button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-      button->setIconSize(kGradientSize);
-      button->setFixedSize(kButtonWidth, kButtonHeight);
-      button->setCheckable(true);
-      button->setFocusPolicy(Qt::NoFocus);
-      paletteGrid_->addWidget(
-          button, static_cast<int>(index) / kColumns, static_cast<int>(index) % kColumns);
-      paletteTiles_->addButton(button, static_cast<int>(index));
-      tile = button;
+      tile = addTile(paletteGrid_, paletteTiles_, index);
     }
     tile->setText(palette.label);
     tile->setToolTip(palette.detail);
@@ -553,7 +471,7 @@ void ColorPanel::setCategories(const std::vector<PaletteOption>& palettes,
     }
   }
 
-  entries_ = entries;
+  catEntries_ = entries;
   int slot = 0;
   for (size_t index = 0; index < entries.size(); ++index) {
     if (index == categoryRows_.size()) {
@@ -563,20 +481,7 @@ void ColorPanel::setCategories(const std::vector<PaletteOption>& palettes,
       row->setIconSize(QSize(kCategorySwatch + kCategoryGap, kCategorySwatch));
       row->setFocusPolicy(Qt::NoFocus);
       connect(row, &QToolButton::clicked, this, [this, row, index]() {
-        if (index >= entries_.size()) {
-          return;
-        }
-        // The menu runs its own event loop, which may replace the entries.
-        const auto [label, color] = entries_[index];
-        const std::optional<CategoryMenuPick> pick = execCategoryMenu(
-            this, label, color, row->mapToGlobal(QPoint(0, row->height())), {}, {});
-        if (!pick || index >= entries_.size()) {
-          return;
-        }
-        emit categoryColorChanged(static_cast<int>(index),
-                                  pick->kind == CategoryMenuPick::Kind::Color
-                                      ? std::optional<QColor>(pick->color)
-                                      : std::nullopt);
+        showCategoryMenu(static_cast<int>(index), row->mapToGlobal(QPoint(0, row->height())));
       });
       categoryRows_.push_back(row);
     }
@@ -632,11 +537,7 @@ QSize ColorPanel::sizeHint() const {
 }
 
 QSize ColorPanel::fittedSize(int maxHeight) const {
-  const QSize size = sizeHint();
-  if (size.height() <= maxHeight) {
-    return size;
-  }
-  return {size.width() + scroll_->verticalScrollBar()->sizeHint().width(), std::max(1, maxHeight)};
+  return overlay::fittedPanelSize(sizeHint(), maxHeight, scroll_);
 }
 
 bool ColorPanel::eventFilter(QObject* watched, QEvent* event) {
@@ -665,7 +566,7 @@ void ColorPanel::showBounds(TypedText typed) {
     }
     // Setting the text it already holds would still move the cursor and drop the
     // selection, which a refresh per playback frame must not do while the field has focus.
-    const QString text = formatBound(bound);
+    const QString text = QString::number(bound, 'g', 6);
     if (edit->text() != text) {
       edit->setText(text);
     }
@@ -696,14 +597,12 @@ void ColorPanel::commitBounds() {
   applyClip(*lower, *upper);
   const auto& accepted = histogram_->clipRange();
   if (lowerTyped) {
-    emit clipValueFormatChanged(ColorBarWidget::Bound::Lower,
-                                accepted[0] == *lower ? ColorBarWidget::ValueFormat::Exact
-                                                      : ColorBarWidget::ValueFormat::Rounded);
+    emit clipValueFormatChanged(Bound::Lower,
+                                accepted[0] == *lower ? ValueFormat::Exact : ValueFormat::Rounded);
   }
   if (upperTyped) {
-    emit clipValueFormatChanged(ColorBarWidget::Bound::Upper,
-                                accepted[1] == *upper ? ColorBarWidget::ValueFormat::Exact
-                                                      : ColorBarWidget::ValueFormat::Rounded);
+    emit clipValueFormatChanged(Bound::Upper,
+                                accepted[1] == *upper ? ValueFormat::Exact : ValueFormat::Rounded);
   }
 }
 

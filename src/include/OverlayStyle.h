@@ -5,15 +5,25 @@
 #include <array>
 #include <cstddef>
 #include <initializer_list>
+#include <string_view>
 
 class QButtonGroup;
 class QLabel;
 class QMenu;
+class QMouseEvent;
+class QPointF;
+class QScrollArea;
+class QSize;
 class QWidget;
+
+QPointF mouseLocalPos(const QMouseEvent* ev);
 
 // One look for everything floating over the 3-D view: the rail, the panels beside
 // it, the legend, the field pager and the playback bar.
 namespace overlay {
+
+QString fromView(std::string_view text);
+QColor toQColor(const std::array<double, 3>& rgb);
 
 inline const QColor kSurface(22, 22, 25, 235);
 // A popup over other overlays, which would show through kSurface.
@@ -65,6 +75,11 @@ inline QString formatValue(double value) {
   return QString::number(value, 'g', 4);
 }
 
+void setupOverlay(QWidget* widget, const QString& name);
+void setStyleFlag(QWidget* widget, const char* name, bool value);
+QScrollArea* panelScrollArea(QWidget* parent, const QString& name);
+QSize fittedPanelSize(const QSize& size, int maxHeight, const QScrollArea* scroll);
+
 // Style sheet of a panel beside the rail whose object name is name: the card, its
 // title (object name panelTitle) and section labels (panelSection), buttons that
 // show an accent outline when checked, segmented controls and a thin vertical
@@ -85,7 +100,7 @@ QLabel* identityBadge(QWidget* parent, const QString& letter, const QColor& colo
 void stackOverlays(std::initializer_list<QWidget*> widgets);
 
 struct Segment {
-  int id;
+  int id = 0;
   QString text;
   QString toolTip;
 };

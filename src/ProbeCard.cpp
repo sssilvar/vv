@@ -39,18 +39,18 @@ protected:
     return QPointF::dotProduct(offset, offset) <= radius * radius;
   }
 
-  bool event(QEvent* event) override {
-    if (event->type() == QEvent::Enter) {
+  bool event(QEvent* ev) override {
+    if (ev->type() == QEvent::Enter) {
       setHovered(hitButton(mapFromGlobal(QCursor::pos())));
-    } else if (event->type() == QEvent::Leave) {
+    } else if (ev->type() == QEvent::Leave) {
       setHovered(false);
     }
-    return QToolButton::event(event);
+    return QToolButton::event(ev);
   }
 
-  void mouseMoveEvent(QMouseEvent* event) override {
-    setHovered(hitButton(event->pos()));
-    QToolButton::mouseMoveEvent(event);
+  void mouseMoveEvent(QMouseEvent* ev) override {
+    setHovered(hitButton(ev->pos()));
+    QToolButton::mouseMoveEvent(ev);
   }
 
   void paintEvent(QPaintEvent*) override {

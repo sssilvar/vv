@@ -1,16 +1,13 @@
 #pragma once
 
-#include "ColorBarWidget.h"
-#include "Colormaps.h"
+#include "ColorControl.h"
 
 #include <QColor>
-#include <QIcon>
 #include <QSize>
 #include <QString>
 #include <QWidget>
 #include <array>
 #include <cstddef>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -22,12 +19,6 @@ class QLineEdit;
 class QMouseEvent;
 class QScrollArea;
 class QToolButton;
-
-/// "Sequential", "Diverging" or "Cyclic".
-QString colormapGroupName(ColormapGroup group);
-
-/// The colormap's gradient, left to right, in a rounded rect of size.
-QIcon colormapIcon(const Colormap& colormap, bool reversed, const QSize& size);
 
 /// Histogram of a field's values over its full range, with a handle at each end of
 /// the clip window to drag. Bars inside the window take their colormap color; the
@@ -88,7 +79,7 @@ private:
 /// range: a histogram with the clip window's handles, Min and Max fields, and how values
 /// outside the window draw. A categorical field's: a tile per palette showing its colors,
 /// then the categories, each opening a color menu like the legend's.
-class ColorPanel : public QWidget {
+class ColorPanel : public ColorControl {
   Q_OBJECT
 
 public:
@@ -123,23 +114,8 @@ public:
   QSize fittedSize(int maxHeight) const;
 
 signals:
-  /// The user clicked a colormap or toggled Reverse. id is a Colormap::id.
-  void colormapChosen(const QString& id, bool reversed);
-
   /// The user picked Clamp or Gray for values outside the clip window.
   void outOfRangeChosen(OutOfRange outside);
-
-  /// The user dragged a handle, typed Min or Max, or asked for the data range.
-  void clipRangeChanged(double lower, double upper);
-
-  /// Typed bounds keep meaningful digits; Use data range restores rounding.
-  void clipValueFormatChanged(ColorBarWidget::Bound bound, ColorBarWidget::ValueFormat format);
-
-  /// The user clicked a palette tile; id is a PaletteOption id.
-  void paletteChosen(const QString& id);
-
-  /// The user picked a color for the category in row entry, or std::nullopt to reset it.
-  void categoryColorChanged(int entry, const std::optional<QColor>& color);
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -173,6 +149,5 @@ private:
   std::vector<QString> paletteIds_;
   QScrollArea* categoryScroll_ = nullptr;
   QGridLayout* categoryGrid_ = nullptr;
-  std::vector<QToolButton*> categoryRows_; // the first entries_.size() show
-  std::vector<std::pair<QString, QColor>> entries_;
+  std::vector<QToolButton*> categoryRows_; // the first catEntries_.size() show
 };

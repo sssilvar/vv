@@ -73,7 +73,7 @@ enum class ColormapGroup { Sequential, Diverging, Cyclic };
 struct Colormap {
   std::string_view id;
   std::string_view label;
-  ColormapGroup group;
+  ColormapGroup group = ColormapGroup::Sequential;
   std::vector<std::array<double, 3>> stops;
 };
 
