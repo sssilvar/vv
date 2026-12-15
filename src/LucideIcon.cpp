@@ -266,6 +266,13 @@ QPainterPath lucidePath(Lucide icon) {
     add({3, 12}, {{12, 3, -9, Arc::Long}, {5.26, 5.74, -9.75}, {3, 8}});
     add({3, 3}, {{3, 8}, {8, 8}});
     break;
+  case Lucide::MonitorDown:
+    path.addRoundedRect(QRectF(2, 3, 20, 14), 2, 2);
+    add({12, 6}, {{12, 14}});
+    add({8.5, 10.5}, {{12, 14}, {15.5, 10.5}});
+    add({12, 17}, {{12, 21}});
+    add({8, 21}, {{16, 21}});
+    break;
   case Lucide::Camera:
     add({13.997, 4},
         {{15.757, 5.05, 2},

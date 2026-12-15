@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QString>
@@ -125,61 +126,52 @@ Args parseArgs(int argc, char* argv[]) {
   return args;
 }
 
-} // namespace
-
+QString binaryPath() {
 #ifdef __APPLE__
-namespace {
-void addMacOSQtPluginPath() {
-  uint32_t pathSize = 0;
-  _NSGetExecutablePath(nullptr, &pathSize);
-  std::vector<char> executablePath(pathSize);
-  if (_NSGetExecutablePath(executablePath.data(), &pathSize) != 0) {
-    return;
-  }
-
-  char* resolvedPath = realpath(executablePath.data(), nullptr);
-  if (resolvedPath == nullptr) {
-    return;
-  }
-  const QString executable = QString::fromUtf8(resolvedPath);
-  std::free(resolvedPath);
-
-  const qsizetype separator = executable.lastIndexOf(QLatin1Char('/'));
-  if (separator < 0) {
-    return;
-  }
-  const QString plugins =
-      QDir::cleanPath(executable.left(separator) + QStringLiteral("/../PlugIns"));
-  if (QDir(plugins).exists()) {
-    QCoreApplication::addLibraryPath(plugins);
-  }
-}
-} // namespace
-
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::vector<char> path(size);
+  if (_NSGetExecutablePath(path.data(), &size) != 0)
+    return {};
+  return QFileInfo(QString::fromUtf8(path.data())).canonicalFilePath();
+#elif defined(_WIN32)
+  wchar_t path[MAX_PATH];
+  const DWORD size = GetModuleFileNameW(nullptr, path, MAX_PATH);
+  return size && size < MAX_PATH ? QDir::fromNativeSeparators(QString::fromWCharArray(path))
+                                 : QString();
+#else
+  return QFileInfo("/proc/self/exe").canonicalFilePath();
 #endif
-
-#ifdef _WIN32
-namespace {
-void addWindowsQtPluginPath() {
-  wchar_t buf[MAX_PATH];
-  if (GetModuleFileNameW(nullptr, buf, MAX_PATH) == 0U) {
-    return;
-  }
-  QString exe = QString::fromWCharArray(buf);
-  const qsizetype sep =
-      std::max(exe.lastIndexOf(QLatin1Char('/')), exe.lastIndexOf(QLatin1Char('\\')));
-  if (sep < 0) {
-    return;
-  }
-  QCoreApplication::addLibraryPath(exe.left(sep) + QStringLiteral("/plugins"));
 }
+
 } // namespace
-#endif
 
 int main(int argc, char* argv[]) try {
+  // Apply before parsing options or consuming a mesh from stdin. Keep all three
+  // streams attached to the new process so pipes and exit codes still work.
+  const QString binary = binaryPath();
+  const auto package = Package::current(binary);
+  QProcess next;
+  bool restarted = false;
+  const auto failure = package.apply([&]() {
+    QStringList args;
+    for (int i = 1; i < argc; ++i)
+      args << QString::fromLocal8Bit(argv[i]);
+    next.setProcessChannelMode(QProcess::ForwardedChannels);
+    next.setInputChannelMode(QProcess::ForwardedInputChannel);
+    next.start(package.executable, args);
+    restarted = next.waitForStarted();
+    return restarted;
+  });
+  if (restarted) {
+    next.waitForFinished(-1);
+    return next.exitCode();
+  }
+  if (!failure.isEmpty())
+    std::cerr << "vv: " << failure.toStdString() << '\n';
   // A mesh file named "update" can still be opened as ./update.
   if (argc >= 2 && std::string(argv[1]) == "update") {
-    return runSelfUpdate(argc, argv);
+    return runSelfUpdate(argc, argv, package);
   }
   Args args = parseArgs(argc, argv);
 
@@ -198,9 +190,9 @@ int main(int argc, char* argv[]) try {
   format.setSamples(0);
   QSurfaceFormat::setDefaultFormat(format);
 #ifdef _WIN32
-  addWindowsQtPluginPath();
+  QCoreApplication::addLibraryPath(QFileInfo(binary).dir().filePath("plugins"));
 #elif defined(__APPLE__)
-  addMacOSQtPluginPath();
+  QCoreApplication::addLibraryPath(QFileInfo(binary).dir().absoluteFilePath("../PlugIns"));
 #endif
 
   QApplication app(argc, argv);
@@ -227,6 +219,7 @@ int main(int argc, char* argv[]) try {
         Qt::LeftToRight, Qt::AlignCenter, window.size().boundedTo(available.size()), available));
   }
   window.showMaximized();
+  setupUpdates(window, window.updateButton(), package, failure);
   return QApplication::exec();
 } catch (const std::exception& e) {
   std::cerr << "vv: fatal: " << e.what() << '\n';

@@ -14,6 +14,7 @@ option(VV_FETCH_DEPS "Fetch cxxopts and nlohmann_json with CMake when missing" O
 option(VV_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
 option(VV_WARNINGS_AS_ERRORS "Treat warnings as errors" ON)
 option(VV_QT_WINDOWS_DEPLOY "Run Qt windeployqt after vv links (Windows)" ON)
+option(VV_LINUX_RELEASE "Enable self-updates for the standalone Linux release binary" OFF)
 option(VV_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(BUILD_TESTING "Build regression tests" OFF)
 
@@ -238,9 +239,14 @@ add_library(vv_viewer STATIC
 set_target_properties(vv_viewer PROPERTIES AUTOMOC ON)
 target_link_libraries(vv_viewer PRIVATE vv_options PUBLIC vv_mesh vv_ui)
 
-add_executable(vv src/main_qt.cpp src/SelfUpdate.cpp src/include/SelfUpdate.h)
+add_library(vv_updates STATIC src/UpdateMenu.cpp src/SelfUpdate.cpp src/include/SelfUpdate.h)
+set_target_properties(vv_updates PROPERTIES AUTOMOC ON)
+target_include_directories(vv_updates PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(vv_updates PRIVATE vv_options vv_ui PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
+
+add_executable(vv src/main_qt.cpp)
 set_target_properties(vv PROPERTIES AUTOMOC ON)
-target_link_libraries(vv PRIVATE vv_options vv_viewer cxxopts::cxxopts nlohmann_json::nlohmann_json)
+target_link_libraries(vv PRIVATE vv_options vv_viewer vv_updates cxxopts::cxxopts)
 
 if(WIN32)
   set(VV_ICON_RC "${GENERATED_ASSETS_DIR}/vv_icon.rc")

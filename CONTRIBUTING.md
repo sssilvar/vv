@@ -15,6 +15,7 @@ Keep changes focused, preserve public behavior and fix the underlying cause of f
 | `vv_mesh`    | Parsers, mesh loading and temporal sources. Keep it Qt-free.                      | `mesh-metadata`, `stdin-errors` |
 | `vv_ui`      | Overlay widgets and their interactions. Keep it VTK-free.                         | `ui`                            |
 | `vv_viewer`  | Mesh rendering and the window's integration of loading, widgets and viewer state. | `panel-layout`, `viewer`        |
+| `vv_updates` | Release checks, download verification, restart installation and the update menu.   | `updates`                       |
 | `vv`         | Command-line parsing and platform/application setup.                              | `cli`                           |
 | Build helper | Configuration, analysis and installation entry point.                             | `build-helper`                  |
 
@@ -22,7 +23,7 @@ The Unix-only `stdin-errors` and `build-helper` checks are not registered on Win
 
 Preserve the order of format checks in [parseFile](src/MeshParser.cpp). Return `std::nullopt` for an unrecognized format and an empty [result](src/include/MeshParser.h) for a recognized file that failed to load. A parse failure stops dispatch. Stdin loses the source extension and directory. [stdin-errors](tests/StdinTests.cpp) protects copy error handling and temporary-file cleanup. Update the [input reference](docs/usage.md#inputs-and-command-line) when adding or changing a parser.
 
-Compile platform-specific code on every platform when its APIs allow it, and select the platform in ordinary code, as [SelfUpdate.cpp](src/SelfUpdate.cpp) does with `QOperatingSystemVersion::currentType()`. Code inside `#if` is only checked by the platform that builds it, and its helpers become unused elsewhere.
+Compile platform-specific code on every platform when its APIs allow it, and select the platform in ordinary code, as [SelfUpdate.cpp](src/SelfUpdate.cpp) does with `QSysInfo`. Code inside `#if` is only checked by the platform that builds it, and its helpers become unused elsewhere.
 
 Temporal sources update the existing rendered dataset through [TemporalSource](src/include/TemporalSource.h). Keep frame work limited to the active array, and preserve sampled range semantics. Viewer integration tests cover annotation save prompts, probe correspondence, visibility and column-color changes; bulk changes and column edits must preserve their single-render-submission behavior.
 

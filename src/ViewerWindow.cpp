@@ -18,6 +18,7 @@
 #include "RegionBorders.h"
 #include "ScalarPager.h"
 #include "ScalarVizUtils.h"
+#include "SelfUpdate.h"
 #include "SliceView.h"
 #include "StylePanel.h"
 #include "TemporalSource.h"
@@ -55,6 +56,7 @@
 #include <QSize>
 #include <QStringList>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QWheelEvent>
@@ -2869,6 +2871,18 @@ void ViewerWindow::notify(const QString& text, NoticeKind kind) {
   stackOverlays();
 }
 
+UpdateButton ViewerWindow::updateButton() {
+  if (!updateButton_) {
+    updateButton_ = new QToolButton(vtkWidget_);
+    updateButton_->setFixedSize(36, 36);
+    updateButton_->hide();
+    stackOverlays();
+  }
+  return {*updateButton_, [this](const QString& text, bool error) {
+            notify(text, error ? NoticeKind::Error : NoticeKind::Info);
+          }};
+}
+
 void ViewerWindow::layoutOverlays() {
   // A panel's signal can ask before the panes exist.
   if (paneUi_.empty()) {
@@ -2970,6 +2984,19 @@ void ViewerWindow::layoutPanes() {
 }
 
 void ViewerWindow::stackOverlays() {
+  if (updateButton_) {
+    QRect corner = updateButton_->rect();
+    corner.moveTopRight({vtkWidget_->width() - kOverlayMargin - 1, kOverlayMargin});
+    if (annotationBar_ && !annotationBar_->isHidden() &&
+        corner.intersects(annotationBar_->geometry()))
+      corner.moveTop(annotationBar_->geometry().bottom() + 1 + kOverlayGap);
+    for (const auto* legend : legends_) {
+      if (!legend->isHidden() && corner.intersects(legend->geometry()))
+        corner.moveRight(
+            std::max(kOverlayMargin + corner.width() - 1, legend->x() - kOverlayGap - 1));
+    }
+    updateButton_->move(corner.topLeft());
+  }
   for (ColorBarWidget* legend : legends_) {
     legend->raise();
   }
@@ -2986,6 +3013,7 @@ void ViewerWindow::stackOverlays() {
   }
   overlay::stackOverlays({playbackBar_,
                           keyHints_,
+                          updateButton_,
                           notice_,
                           rail_,
                           layersPanel_,

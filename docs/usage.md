@@ -38,7 +38,15 @@ Stdin is copied to a temporary file before loading. Only content-recognized form
 | `-v`, `--version`        | Print the version and build date, then exit.                                                                          |
 | `-h`, `--help`           | Print the command-line reference, then exit.                                                                          |
 
-Run `vv update` to install the latest release over a package from Releases. It needs `curl` and network access. The Linux AppImage and binary and the macOS `~/.local` tree are replaced in place; on Windows the new portable `.exe` is downloaded to your Downloads folder. Builds installed another way should be updated the same way. To open a mesh file named `update`, pass `./update`.
+## Updates
+
+Release packages check GitHub in the background on launch, at most once every 24 hours. Open the command palette with **Ctrl+K** (**Cmd+K** on macOS). Toggle **Check for updates automatically** to change that preference, or select **Check for updates** at any time. A check sends no mesh data.
+
+When a background check finds a release, a download icon appears at the top right of the view. Click it to download the update or choose **Later**. A manual check opens the same menu when an update is available. While downloading, click the **×** to cancel. The next viewer launch or `vv update` installs the verified package before reading any input. A failed update leaves the previous version available or reports where to recover it.
+
+Run `vv update` from a terminal to check and install immediately. To open a mesh named `update`, pass `./update`.
+
+Updates require `curl`, network access and write permission beside the package. vv selects the Linux x86_64 AppImage or bare binary, the macOS Apple Silicon `lib/vv` bundle or the Windows x86_64 portable launcher. Keep the launcher at the same path until the next start. vv verifies the package against the SHA-256 digest published with the release. Tar archives also require `tar`. If you installed vv from source or a package manager, update it the same way.
 
 ## Comparing files and fields
 
