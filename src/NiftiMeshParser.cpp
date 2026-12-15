@@ -1,6 +1,4 @@
-#include "NiftiMeshParser.h"
-
-#include "mesh_utils.h"
+#include "MeshParser.h"
 
 #include <cmath>
 #include <iostream>
@@ -15,7 +13,6 @@
 #include <vtkNew.h>
 #include <vtkPointData.h>
 #include <vtkPolyData.h>
-#include <vtkStringArray.h>
 #include <vtkTransform.h>
 #include <vtkTransformFilter.h>
 
@@ -90,10 +87,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> labelSurfaces(vtkImageData* image,
       continue;
     auto part = vtkSmartPointer<vtkPolyData>::New();
     part->ShallowCopy(transform->GetPolyDataOutput());
-    vtkNew<vtkStringArray> name;
-    name->SetName("vv_part_name");
-    name->InsertNextValue("Label " + std::to_string(static_cast<long long>(label)));
-    part->GetFieldData()->AddArray(name);
+    parser::setPartName(part, "Label " + std::to_string(static_cast<long long>(label)));
     parts.emplace_back(part);
     partLabels.push_back(label);
   }
@@ -102,12 +96,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> labelSurfaces(vtkImageData* image,
 
 } // namespace
 
-bool NiftiMeshParser::canParse(const std::string& filename) {
-  return endsWithIgnoreCase(filename, ".nii") || endsWithIgnoreCase(filename, ".nii.gz");
-}
-
-std::vector<vtkSmartPointer<vtkDataSet>> NiftiMeshParser::parse(const std::string& filename) {
-  volume_.reset();
+parser::Result parser::nifti(const std::string& filename) {
   vtkNew<vtkNIFTIImageReader> reader;
   if (!reader->CanReadFile(filename.c_str())) {
     std::cerr << "Not a NIfTI file: " << filename << '\n';
@@ -149,6 +138,5 @@ std::vector<vtkSmartPointer<vtkDataSet>> NiftiMeshParser::parse(const std::strin
       return {};
     }
   }
-  volume_ = std::move(grid);
-  return parts;
+  return {std::move(parts), nullptr, std::move(grid)};
 }

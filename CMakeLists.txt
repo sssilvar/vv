@@ -154,27 +154,16 @@ add_library(vv_mesh STATIC
   src/MeshLoading.cpp
   src/MeshParser.cpp
   src/NiftiMeshParser.cpp
-  src/STLMeshParser.cpp
   src/TemporalSource.cpp
   src/VTKHDFMeshParser.cpp
   src/VTKMeshParser.cpp
   src/XMLMeshParser.cpp
   src/XdmfMeshParser.cpp
   src/mesh_utils.cpp
-  src/include/CartoMeshParser.h
-  src/include/FSurfMeshParser.h
-  src/include/JsonMeshParser.h
-  src/include/LSDynaMeshParser.h
   src/include/MeshLoading.h
   src/include/MeshParser.h
-  src/include/NiftiMeshParser.h
   src/include/Volume.h
-  src/include/STLMeshParser.h
   src/include/TemporalSource.h
-  src/include/VTKHDFMeshParser.h
-  src/include/VTKMeshParser.h
-  src/include/XMLMeshParser.h
-  src/include/XdmfMeshParser.h
   src/include/mesh_utils.h
 )
 target_include_directories(vv_mesh PUBLIC src/include)

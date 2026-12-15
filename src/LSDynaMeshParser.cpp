@@ -1,6 +1,4 @@
-#include "LSDynaMeshParser.h"
-
-#include "mesh_utils.h"
+#include "MeshParser.h"
 
 #include <algorithm>
 #include <array>
@@ -9,18 +7,16 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <vtkCellType.h>
-#include <vtkFieldData.h>
 #include <vtkNew.h>
 #include <vtkPoints.h>
 #include <vtkSmartPointer.h>
-#include <vtkStringArray.h>
 #include <vtkUnstructuredGrid.h>
 
 namespace {
@@ -72,22 +68,6 @@ double parseDoubleField(const std::string& s, size_t pos, size_t w) {
   return parseDouble(s.data() + pos, n);
 }
 
-bool parseTwoInts(const std::string& line, int& a, int& b) {
-  std::istringstream iss(line);
-  if (!(iss >> a >> b))
-    return false;
-  return true;
-}
-
-bool parseFirstNInts(const std::string& line, int n, int* out) {
-  std::istringstream iss(line);
-  for (int i = 0; i < n; ++i) {
-    if (!(iss >> out[i]))
-      return false;
-  }
-  return true;
-}
-
 struct RawNode {
   int nid;
   double x, y, z;
@@ -100,7 +80,7 @@ struct Tet {
 };
 
 struct PartInfo {
-  int pid;
+  int pid = 0;
   std::string name;
 };
 
@@ -130,10 +110,7 @@ void parseNodeLine(const std::string& line, std::vector<RawNode>& out) {
 
 // Parse one *ELEMENT_SOLID* block: eid, pid then 4+ node ids. Use first 4 only (tet).
 // Skip $# comment lines. If we stop on a * line, put it in nextLine for caller to reuse.
-bool parseSolidBlock(std::ifstream& f,
-                     bool /*ortho*/,
-                     std::vector<Tet>& out,
-                     std::string& nextLine) {
+bool parseSolidBlock(std::ifstream& f, std::vector<Tet>& out, std::string& nextLine) {
   std::string line1, line2;
   while (std::getline(f, line1)) {
     const std::string t1 = trim(line1);
@@ -145,9 +122,7 @@ bool parseSolidBlock(std::ifstream& f,
     }
     int eid = 0;
     int pid = 0;
-    if (!parseTwoInts(line1, eid, pid))
-      continue;
-    if (eid == 0)
+    if (!(std::istringstream(line1) >> eid >> pid) || eid == 0)
       continue;
 
     while (std::getline(f, line2)) {
@@ -160,18 +135,12 @@ bool parseSolidBlock(std::ifstream& f,
       }
       Tet tet;
       tet.pid = pid;
-      tet.n[0] = parseIntField(line2, 0, 8);
-      tet.n[1] = parseIntField(line2, 8, 8);
-      tet.n[2] = parseIntField(line2, 16, 8);
-      tet.n[3] = parseIntField(line2, 24, 8);
+      for (size_t i = 0; i < 4; ++i)
+        tet.n[i] = parseIntField(line2, i * 8, 8);
       if (!(tet.n[0] && tet.n[1] && tet.n[2] && tet.n[3])) {
-        int n4[4] = {0, 0, 0, 0};
-        if (parseFirstNInts(line2, 4, n4)) {
-          tet.n[0] = n4[0];
-          tet.n[1] = n4[1];
-          tet.n[2] = n4[2];
-          tet.n[3] = n4[3];
-        }
+        std::istringstream ids(line2);
+        if (!(ids >> tet.n[0] >> tet.n[1] >> tet.n[2] >> tet.n[3]))
+          break;
       }
       if (tet.n[0] && tet.n[1] && tet.n[2] && tet.n[3])
         out.push_back(tet);
@@ -202,14 +171,11 @@ bool parsePartBlock(std::ifstream& f, std::vector<PartInfo>& out, std::string& n
     }
 
     int pid = 0;
-    if (!parseFirstNInts(line, 1, &pid))
+    if (!(std::istringstream(line) >> pid))
       pid = parseIntField(line, 0, 8);
 
     if (pid != 0) {
-      PartInfo p;
-      p.pid = pid;
-      p.name = name;
-      out.push_back(p);
+      out.push_back({pid, name});
     }
     return false;
   }
@@ -219,12 +185,12 @@ bool parsePartBlock(std::ifstream& f, std::vector<PartInfo>& out, std::string& n
 // Stream-parse one file; merge into nodes/elems/parts. Resolve *INCLUDE in place.
 // `visited` holds canonical paths of files already parsed so include cycles
 // (a.k → b.k → a.k) terminate instead of recursing forever.
-void parseFile(const std::string& filepath,
-               const std::string& baseDir,
-               std::vector<RawNode>& nodes,
-               std::vector<Tet>& elems,
-               std::vector<PartInfo>& parts,
-               std::unordered_set<std::string>& visited) {
+void readKeywordFile(const std::string& filepath,
+                     const std::string& baseDir,
+                     std::vector<RawNode>& nodes,
+                     std::vector<Tet>& elems,
+                     std::vector<PartInfo>& parts,
+                     std::unordered_set<std::string>& visited) {
   std::error_code ec;
   std::string canonical = std::filesystem::weakly_canonical(filepath, ec).string();
   if (ec || canonical.empty()) {
@@ -263,7 +229,7 @@ void parseFile(const std::string& filepath,
         incList.push_back((t[0] == '/') ? t : baseDir + "/" + t);
       }
       for (const auto& inc : incList)
-        parseFile(inc, dirOf(inc), nodes, elems, parts, visited);
+        readKeywordFile(inc, dirOf(inc), nodes, elems, parts, visited);
       continue;
     }
     if (t == "*NODE") {
@@ -277,20 +243,11 @@ void parseFile(const std::string& filepath,
       continue;
     }
     if (startsWith(t, "*ELEMENT_SOLID")) {
-      bool ortho = t.find("ORTHO") != std::string::npos;
-      std::string next;
-      if (parseSolidBlock(f, ortho, elems, next)) {
-        line = std::move(next);
-        reuseLine = true;
-      }
+      reuseLine = parseSolidBlock(f, elems, line);
       continue;
     }
     if (t == "*PART") {
-      std::string next;
-      if (parsePartBlock(f, parts, next)) {
-        line = std::move(next);
-        reuseLine = true;
-      }
+      reuseLine = parsePartBlock(f, parts, line);
       continue;
     }
   }
@@ -298,15 +255,8 @@ void parseFile(const std::string& filepath,
 
 } // namespace
 
-LSDynaMeshParser::~LSDynaMeshParser() = default;
-
-bool LSDynaMeshParser::canParse(const std::string& filename) {
-  std::string header = readHeader(filename, 256);
-  return header.find("*KEYWORD") != std::string::npos;
-}
-
-std::vector<vtkSmartPointer<vtkDataSet>> LSDynaMeshParser::parse(const std::string& filename) {
-  std::vector<vtkSmartPointer<vtkDataSet>> result;
+parser::Result parser::lsDyna(const std::string& filename) {
+  Result result;
 
   std::vector<RawNode> rawNodes;
   rawNodes.reserve(65536);
@@ -315,7 +265,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> LSDynaMeshParser::parse(const std::stri
   std::vector<PartInfo> parts;
 
   std::unordered_set<std::string> visited;
-  parseFile(filename, dirOf(filename), rawNodes, elems, parts, visited);
+  readKeywordFile(filename, dirOf(filename), rawNodes, elems, parts, visited);
 
   if (rawNodes.empty() || elems.empty())
     return result;
@@ -329,22 +279,12 @@ std::vector<vtkSmartPointer<vtkDataSet>> LSDynaMeshParser::parse(const std::stri
   for (const auto& p : parts)
     partNames[p.pid] = p.name;
 
-  std::unordered_map<int, std::vector<const Tet*>> elemsByPid;
-  elemsByPid.reserve(parts.size() + 8);
+  std::map<int, std::vector<const Tet*>> elemsByPid;
   for (const auto& tet : elems) {
     elemsByPid[tet.pid].push_back(&tet);
   }
 
-  std::vector<int> pids;
-  pids.reserve(elemsByPid.size());
-  std::transform(elemsByPid.begin(),
-                 elemsByPid.end(),
-                 std::back_inserter(pids),
-                 [](const auto& kv) { return kv.first; });
-  std::sort(pids.begin(), pids.end());
-
-  for (int pid : pids) {
-    const auto& partTets = elemsByPid[pid];
+  for (const auto& [pid, partTets] : elemsByPid) {
     std::unordered_map<int, vtkIdType> compactMap;
     compactMap.reserve(partTets.size() * 4);
 
@@ -379,17 +319,11 @@ std::vector<vtkSmartPointer<vtkDataSet>> LSDynaMeshParser::parse(const std::stri
       continue;
     grid->SetPoints(pts);
 
-    std::string name = "Part " + std::to_string(pid) + " (PID=" + std::to_string(pid) + ")";
-    auto it = partNames.find(pid);
-    if (it != partNames.end() && !it->second.empty())
-      name = it->second + " (PID=" + std::to_string(pid) + ")";
-
-    vtkNew<vtkStringArray> nameArr;
-    nameArr->SetName("vv_part_name");
-    nameArr->InsertNextValue(name);
-    grid->GetFieldData()->AddArray(nameArr);
-
-    result.push_back(grid);
+    const std::string& name = partNames[pid];
+    setPartName(grid,
+                (name.empty() ? "Part " + std::to_string(pid) : name) +
+                    " (PID=" + std::to_string(pid) + ")");
+    result.parts.push_back(grid);
   }
 
   return result;

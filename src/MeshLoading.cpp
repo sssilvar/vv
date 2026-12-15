@@ -1,23 +1,11 @@
 #include "MeshLoading.h"
 
-#include "CartoMeshParser.h"
-#include "FSurfMeshParser.h"
-#include "JsonMeshParser.h"
-#include "LSDynaMeshParser.h"
 #include "MeshParser.h"
-#include "NiftiMeshParser.h"
-#include "STLMeshParser.h"
 #include "TemporalSource.h"
-#include "VTKHDFMeshParser.h"
-#include "VTKMeshParser.h"
-#include "XMLMeshParser.h"
-#include "XdmfMeshParser.h"
 #include "mesh_utils.h"
 
 #include <array>
 #include <filesystem>
-#include <memory>
-#include <optional>
 #include <system_error>
 #include <vtkDataArray.h>
 #include <vtkFieldData.h>
@@ -58,21 +46,6 @@ bool partColorFromMesh(vtkDataSet* mesh, std::array<double, 3>& color) {
   return true;
 }
 
-std::vector<std::unique_ptr<MeshParser>> buildParsers() {
-  std::vector<std::unique_ptr<MeshParser>> parsers;
-  parsers.emplace_back(std::make_unique<XMLMeshParser>());
-  parsers.emplace_back(std::make_unique<XdmfMeshParser>());
-  parsers.emplace_back(std::make_unique<VTKHDFMeshParser>());
-  parsers.emplace_back(std::make_unique<VTKMeshParser>());
-  parsers.emplace_back(std::make_unique<JsonMeshParser>());
-  parsers.emplace_back(std::make_unique<CartoMeshParser>());
-  parsers.emplace_back(std::make_unique<FSurfMeshParser>());
-  parsers.emplace_back(std::make_unique<LSDynaMeshParser>());
-  parsers.emplace_back(std::make_unique<STLMeshParser>());
-  parsers.emplace_back(std::make_unique<NiftiMeshParser>());
-  return parsers;
-}
-
 class TempFileCleanup {
 public:
   // std::filesystem::remove(path, error_code) is noexcept, so this never throws;
@@ -96,7 +69,6 @@ private:
 
 MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
   MeshLoadResult result;
-  auto parsers = buildParsers();
   TempFileCleanup tmpCleanup;
 
   for (const std::string& filename : meshfiles) {
@@ -105,7 +77,6 @@ MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
     if (filename == "-") {
       std::string tmpFile = stdinToTempFile();
       if (tmpFile.empty()) {
-        result.ok = false;
         result.exitCode = 5;
         result.error = "Failed to read stdin into a temporary file";
         return result;
@@ -115,51 +86,37 @@ MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
     } else {
       std::error_code ec;
       if (!std::filesystem::exists(filename, ec)) {
-        result.ok = false;
         result.exitCode = 1;
         result.error = "Error: File does not exist: " + filename;
         return result;
       }
     }
 
-    MeshParser* selected = nullptr;
-    for (auto& parser : parsers) {
-      if (parser->canParse(realFilename)) {
-        selected = parser.get();
-        break;
-      }
-    }
-
-    if (!selected) {
-      result.ok = false;
+    auto parsed = parser::parseFile(realFilename);
+    if (!parsed) {
       result.exitCode = 2;
       result.error = "No suitable parser found for file: " + filename;
       return result;
     }
-
-    std::vector<vtkSmartPointer<vtkDataSet>> parsedMeshes = selected->parse(realFilename);
-
-    if (auto temporal = selected->temporal();
-        !result.temporal && temporal && temporal->playable() && !parsedMeshes.empty()) {
-      result.temporal = temporal;
-      result.temporalMesh = result.meshes.meshes.size();
-    }
-
-    std::optional<Volume> volume = selected->volume();
-    if (volume) {
-      result.volumes.push_back(
-          {std::move(*volume), basenameOf(filename), result.meshes.meshes.size()});
-    }
-    if (parsedMeshes.empty() && !volume) {
-      result.ok = false;
+    const auto& parsedMeshes = parsed->parts;
+    if (parsedMeshes.empty() && !parsed->volume) {
       result.exitCode = 3;
       result.error = "Failed to parse mesh: " + filename;
       return result;
     }
 
+    const size_t firstPart = result.meshes.meshes.size();
+    if (parsed->volume) {
+      result.volumes.push_back({std::move(*parsed->volume), basenameOf(filename), firstPart});
+    }
     if (parsedMeshes.empty()) {
       continue; // a volume without surfaces shows only in the slice views
     }
+    if (!result.temporal && parsed->temporal && parsed->temporal->playable()) {
+      result.temporal = std::move(parsed->temporal);
+      result.temporalMesh = firstPart;
+    }
+
     MeshGroup group;
     group.name = basenameOf(filename);
 
@@ -188,7 +145,6 @@ MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
   }
 
   result.ok = true;
-  result.exitCode = 0;
   return result;
 }
 

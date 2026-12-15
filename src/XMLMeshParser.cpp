@@ -1,62 +1,29 @@
-#include "XMLMeshParser.h"
+#include "MeshParser.h"
 
-#include "mesh_utils.h"
-
-#include <array>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <vector>
-#include <vtkFieldData.h>
+#include <vtkCellArray.h>
 #include <vtkFloatArray.h>
 #include <vtkIntArray.h>
 #include <vtkPointData.h>
+#include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
-#include <vtkStringArray.h>
 #include <vtkXMLDataElement.h>
 #include <vtkXMLUtilities.h>
 
-XMLMeshParser::~XMLMeshParser() = default;
-
-// A DIF volume's colour, as `rrggbb` hex. EnSite writes it bare and lowercase, and
-// leaves it empty when the volume has none; a leading '#' is tolerated too. Volumes
-// without a usable colour keep the viewer's categorical palette.
-static bool ParseHexColor(const char* attribute, std::array<double, 3>& color) {
-  if (!attribute)
-    return false;
-  std::string hex(attribute);
-  if (!hex.empty() && hex.front() == '#')
-    hex.erase(0, 1);
-  if (hex.size() != 6 || hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-    return false;
-  for (int channel = 0; channel < 3; ++channel) {
-    color[static_cast<size_t>(channel)] =
-        static_cast<double>(
-            std::stoi(hex.substr(static_cast<size_t>(channel) * 2, 2), nullptr, 16)) /
-        255.0;
-  }
-  return true;
-}
-
-// Helper: parse doubles from string (copied from main.cpp)
-static std::vector<double> ParseDoubles(const std::string& s) {
-  std::istringstream iss(s);
-  std::vector<double> v;
-  double x;
-  while (iss >> x)
-    v.push_back(x);
-  return v;
-}
-// Helper: parse ids from string
-static std::vector<vtkIdType> ParseIds(const std::string& s) {
-  std::istringstream iss(s);
-  std::vector<vtkIdType> v;
-  long long x;
-  while (iss >> x)
-    v.push_back(static_cast<vtkIdType>(x));
-  return v;
+template <typename Value> static std::vector<Value> valuesOf(vtkXMLDataElement* element) {
+  const char* data = element->GetCharacterData();
+  std::istringstream input(data ? data : "");
+  std::vector<Value> values;
+  Value value;
+  while (input >> value)
+    values.push_back(value);
+  return values;
 }
 
 // Map names, in file order, from the "DxL map <name>" comment preceding each
@@ -76,13 +43,13 @@ static std::vector<std::string> ParseMapNames(const std::string& filename) {
   return names;
 }
 
-std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string& filename) {
-  std::vector<vtkSmartPointer<vtkDataSet>> polys;
+parser::Result parser::dif(const std::string& filename) {
+  Result result;
   vtkSmartPointer<vtkXMLDataElement> root = vtkSmartPointer<vtkXMLDataElement>::Take(
       vtkXMLUtilities::ReadElementFromFile(filename.c_str()));
   if (!root) {
     std::cerr << "Failed to read XML: " << filename << '\n';
-    return polys;
+    return result;
   }
   vtkXMLDataElement* body = root->FindNestedElementWithName("DIFBody");
   if (!body)
@@ -90,7 +57,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
   vtkXMLDataElement* vols = body->FindNestedElementWithName("Volumes");
   if (!vols) {
     std::cerr << "No <Volumes> in XML: " << filename << '\n';
-    return polys;
+    return result;
   }
   const std::vector<std::string> mapNames = ParseMapNames(filename);
   size_t mapIndex = 0;
@@ -106,7 +73,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
     vtkXMLDataElement* vertsElem = vol->FindNestedElementWithName("Vertices");
     if (!vertsElem)
       continue;
-    auto verts = ParseDoubles(vertsElem->GetCharacterData() ? vertsElem->GetCharacterData() : "");
+    auto verts = valuesOf<double>(vertsElem);
     if (verts.size() % 3 != 0)
       continue;
     vtkNew<vtkPoints> pts;
@@ -118,14 +85,12 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
     vtkXMLDataElement* polyElem = vol->FindNestedElementWithName("Polygons");
     if (!polyElem)
       continue;
-    auto ids = ParseIds(polyElem->GetCharacterData() ? polyElem->GetCharacterData() : "");
+    auto ids = valuesOf<vtkIdType>(polyElem);
     if (ids.size() % 3 != 0)
       continue;
     vtkNew<vtkCellArray> polysArr;
     vtkIdType tri[3];
-    bool oneBased = true;
-    if (std::any_of(ids.begin(), ids.end(), [](vtkIdType v) { return v == 0; }))
-      oneBased = false;
+    const bool oneBased = std::find(ids.begin(), ids.end(), 0) == ids.end();
     for (size_t j = 0; j < ids.size(); j += 3) {
       tri[0] = ids[j + 0] - (oneBased ? 1 : 0);
       tri[1] = ids[j + 1] - (oneBased ? 1 : 0);
@@ -136,38 +101,22 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
     poly->SetPoints(pts);
     poly->SetPolys(polysArr);
 
-    const char* volumeName = vol->GetAttribute("name");
-    if (volumeName && std::string(volumeName).size() > 0) {
-      vtkNew<vtkStringArray> partNameArray;
-      partNameArray->SetName("vv_part_name");
-      partNameArray->InsertNextValue(volumeName);
-      poly->GetFieldData()->AddArray(partNameArray);
-    }
-
-    std::array<double, 3> volumeColor{};
-    if (ParseHexColor(vol->GetAttribute("color"), volumeColor)) {
-      vtkNew<vtkFloatArray> partColorArray;
-      partColorArray->SetName("vv_part_color");
-      partColorArray->SetNumberOfComponents(3);
-      partColorArray->InsertNextTuple3(volumeColor[0], volumeColor[1], volumeColor[2]);
-      poly->GetFieldData()->AddArray(partColorArray);
+    if (const char* name = vol->GetAttribute("name"))
+      setPartName(poly, name);
+    if (const char* color = vol->GetAttribute("color")) {
+      if (auto rgb = hexColor(color))
+        setPartColor(poly, (*rgb >> 16) / 255.0, ((*rgb >> 8) & 255) / 255.0, (*rgb & 255) / 255.0);
     }
 
     vtkXMLDataElement* normElem = vol->FindNestedElementWithName("Normals");
     if (normElem) {
-      auto n = ParseDoubles(normElem->GetCharacterData() ? normElem->GetCharacterData() : "");
+      auto n = valuesOf<double>(normElem);
       if (n.size() == verts.size()) {
         vtkNew<vtkFloatArray> an;
         an->SetName("Normals");
         an->SetNumberOfComponents(3);
-        an->SetNumberOfTuples(static_cast<vtkIdType>(n.size() / 3));
-        for (vtkIdType ni = 0; ni < static_cast<vtkIdType>(n.size() / 3); ++ni) {
-          const size_t ni3 = static_cast<size_t>(ni) * 3;
-          const float tuple[3] = {static_cast<float>(n[ni3]),
-                                  static_cast<float>(n[ni3 + 1]),
-                                  static_cast<float>(n[ni3 + 2])};
-          an->SetTypedTuple(ni, tuple);
-        }
+        for (size_t j = 0; j < n.size(); j += 3)
+          an->InsertNextTuple(n.data() + j);
         poly->GetPointData()->SetNormals(an);
         poly->GetPointData()->AddArray(an);
       }
@@ -176,7 +125,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
     // EnSite exports the DxL map values as <Map_data>; unnamed maps default to
     // "Bipolar" like volta-py.
     if (mapElem) {
-      auto values = ParseDoubles(mapElem->GetCharacterData() ? mapElem->GetCharacterData() : "");
+      auto values = valuesOf<double>(mapElem);
       if (values.size() * 3 == verts.size()) {
         vtkNew<vtkFloatArray> mapArray;
         mapArray->SetName(mapName.c_str());
@@ -190,7 +139,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
     // Per-vertex map status: 0 = good, 1 = scar, 2 = unsampled.
     vtkXMLDataElement* statusElem = vol->FindNestedElementWithName("Map_status");
     if (statusElem) {
-      auto status = ParseIds(statusElem->GetCharacterData() ? statusElem->GetCharacterData() : "");
+      auto status = valuesOf<vtkIdType>(statusElem);
       if (status.size() * 3 == verts.size()) {
         vtkNew<vtkIntArray> statusArray;
         statusArray->SetName("Map_status");
@@ -200,12 +149,7 @@ std::vector<vtkSmartPointer<vtkDataSet>> XMLMeshParser::parse(const std::string&
         poly->GetPointData()->AddArray(statusArray);
       }
     }
-    polys.push_back(poly);
+    result.parts.push_back(poly);
   }
-  return polys;
-}
-
-bool XMLMeshParser::canParse(const std::string& filename) {
-  std::string header = readHeader(filename, 200);
-  return header.find("xml") != std::string::npos && header.find("DIF") != std::string::npos;
+  return result;
 }

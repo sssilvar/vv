@@ -42,6 +42,28 @@ bool loadsEveryScalarBlock(const std::string& path) {
          mesh->GetCellData()->GetArray("af_sources");
 }
 
+// Content-recognized JSON wins over STL. A mesh with invalid geometry is still recognized.
+bool recognizesJsonMeshes(const std::string& path) {
+  const std::string stlPath = path + ".stl";
+  std::ofstream(stlPath)
+      << R"({"surface":{"vertices":[0,0,0,1,0,0,0,1,0],"indices":[0,1,2],)"
+         R"("name":"part","color":[0,1,0]},"indices":[[1]],"colors":["#0000ff"]})";
+  const auto result = loadMeshes({stlPath});
+  std::remove(stlPath.c_str());
+  if (!result.ok || result.meshes.partNames != std::vector<std::string>{"part"} ||
+      !result.meshes.partHasColors[0] || result.meshes.partColors[0][1] != 1.0)
+    return false;
+  auto* labels = result.meshes.meshes[0]->GetPointData()->GetArray("vv_scalar");
+  if (!labels || labels->GetTuple1(1) != 256.0)
+    return false;
+
+  std::ofstream(path) << R"({"unrelated":true})";
+  if (loadMeshes({path}).exitCode != 2)
+    return false;
+  std::ofstream(path) << R"({"vertices":[],"indices":[]})";
+  return loadMeshes({path}).exitCode == 3;
+}
+
 // sformScale stretches the sform's x axis; 0 makes it degenerate.
 bool writeNifti(const std::string& path, int scalarType, double sformScale) {
   vtkNew<vtkImageData> image;
@@ -161,6 +183,11 @@ int main(int argc, char* argv[]) {
     }
   }
 
+  if (!recognizesJsonMeshes(path)) {
+    std::cerr << "Incorrect JSON mesh recognition or metadata\n";
+    std::remove(path.c_str());
+    return 1;
+  }
   if (!loadsEveryScalarBlock(path)) {
     std::cerr << "Legacy file with several SCALARS blocks lost an array\n";
     std::remove(path.c_str());
