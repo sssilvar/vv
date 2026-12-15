@@ -1,5 +1,6 @@
 #include "ColorBarWidget.h"
 #include "ColorPanel.h"
+#include "Extensions.h"
 #include "FieldChip.h"
 #include "FieldList.h"
 #include "LayersPanel.h"
@@ -20,6 +21,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -28,6 +30,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -234,6 +237,59 @@ private slots:
     QVERIFY(configHome_.isValid());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configHome_.path());
+  }
+
+  void manageExtensionsInPlace() {
+    const auto installed = configHome_.filePath("installed");
+    QVERIFY(qputenv("VV_EXTENSION_DIR", installed.toUtf8()));
+    QTemporaryDir project;
+    QVERIFY(project.isValid());
+    QFile manifest(project.filePath("vv-extension.json"));
+    QVERIFY(manifest.open(QIODevice::WriteOnly));
+    manifest.write(R"({"name":"sample","command":["unused"]})");
+    manifest.close();
+
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), {});
+    setupExtensions(*view);
+    const auto action = [&view](const QString& name) -> QAction* {
+      for (auto* item : view->actions()) {
+        if (item->text() == name)
+          return item;
+      }
+      return nullptr;
+    };
+    auto* manage = action("Manage extensions…");
+    QVERIFY(manage);
+    manage->trigger();
+    auto* source = view->findChild<QLineEdit*>("extensionSource");
+    auto* tools = view->findChild<QComboBox*>("installedExtensions");
+    QVERIFY(source && tools && !tools->isEnabled());
+    source->setText(project.path());
+    QTest::keyPress(source, Qt::Key_Return);
+    QTest::keyRelease(source, Qt::Key_Return);
+    QTRY_COMPARE(tools->currentText(), QString("sample"));
+    QVERIFY(action("Run extension: sample"));
+
+    auto* remove = view->findChild<QPushButton*>("removeExtension");
+    QVERIFY(remove && remove->isEnabled());
+    for (bool confirm : {false, true}) {
+      QTimer::singleShot(0, view.get(), [confirm]() {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!box)
+          return;
+        for (auto* button : box->buttons()) {
+          if (confirm && box->buttonRole(button) == QMessageBox::DestructiveRole)
+            return button->click();
+        }
+        box->reject();
+      });
+      remove->click();
+      QTRY_VERIFY(source->isEnabled());
+      QCOMPARE(action("Run extension: sample") == nullptr, confirm);
+    }
+    QCOMPARE(action("Manage extensions…"), manage);
+    QVERIFY(!tools->isEnabled() && manifest.exists());
   }
 
   // A label map on a grid shifted one voxel in x lands on the intensity grid by world
@@ -1810,5 +1866,14 @@ private slots:
   }
 };
 
-QTEST_MAIN(ViewerTests)
+int main(int argc, char* argv[]) {
+  // The management dialog runs the extension subcommand of the same executable.
+  if (argc > 1 && QByteArray(argv[1]) == "extension")
+    return runExtensionCommand(argc, argv);
+  QApplication app(argc, argv);
+  app.setAttribute(Qt::AA_Use96Dpi);
+  ViewerTests tests;
+  return QTest::qExec(&tests, argc, argv);
+}
+
 #include "ViewerTests.moc"

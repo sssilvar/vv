@@ -16,10 +16,11 @@ Keep changes focused, preserve public behavior and fix the underlying cause of f
 | `vv_ui`      | Overlay widgets and their interactions. Keep it VTK-free.                         | `ui`                            |
 | `vv_viewer`  | Mesh rendering and the window's integration of loading, widgets and viewer state. | `panel-layout`, `viewer`        |
 | `vv_updates` | Release checks, download verification, restart installation and the update menu.   | `updates`                       |
-| `vv`         | Command-line parsing, extensions and platform/application setup.                  | `cli`, `extensions`             |
+| `vv_extensions` | Extension management, reader dispatch and transforms for the viewer and CLI.      | `extensions`, `viewer`          |
+| `vv`         | Command-line parsing and platform/application setup.                              | `cli`                           |
 | Build helper | Configuration, analysis and installation entry point.                             | `build-helper`                  |
 
-The `extensions` check installs local tools into a temporary directory and exercises reader dispatch. When CMake finds Git it also tests cloning from a local repository. The Unix-only `stdin-errors` and `build-helper` checks are not registered on Windows. Tests and target wiring live in [tests/CMakeLists.txt](tests/CMakeLists.txt). Shared warning and sanitizer flags come from `vv_options` in [CMakeLists.txt](CMakeLists.txt).
+The `extensions` check installs and removes local tools in a temporary directory and exercises reader dispatch. The `viewer` check verifies that extension commands appear and disappear in the open window. When CMake finds Git it also tests cloning from a local repository. The Unix-only `stdin-errors` and `build-helper` checks are not registered on Windows. Tests and target wiring live in [tests/CMakeLists.txt](tests/CMakeLists.txt). Shared warning and sanitizer flags come from `vv_options` in [CMakeLists.txt](CMakeLists.txt).
 
 Run `uv run --with pyvista tests/normals.py ./build/dev/vv` to check the [normals example](examples/normals/) with its real Python dependencies. This separate test checks the scalar, vector fields and shading on a single triangle.
 
