@@ -1,5 +1,17 @@
 # [Unreleased]
 
+### Added
+
+- A small download icon appears when vv finds a release in the background. The command palette lets you check manually or turn off automatic checks.
+
+### Changed
+
+- Updates verify the release package against GitHub's SHA-256 digest. On Windows, `vv update` replaces the portable launcher in place.
+
+### Fixed
+
+- The Windows portable launcher passes only the requested arguments to vv and preserves the caller's working directory.
+
 # [3.1.0] - 2026-11-28
 
 ### Added

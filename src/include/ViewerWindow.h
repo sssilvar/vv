@@ -46,8 +46,10 @@ class QCloseEvent;
 class QCursor;
 class QPoint;
 class QTimer;
+class QToolButton;
 class QVTKOpenGLNativeWidget;
 class TemporalSource;
+struct UpdateButton;
 
 struct ViewerOptions {
   PaneMode mode = PaneMode::Single; // how every file's pane opens
@@ -72,6 +74,7 @@ class ViewerWindow : public QMainWindow {
 public:
   ViewerWindow(MeshLoadResult loadResult, const ViewerOptions& options, QWidget* parent = nullptr);
   ~ViewerWindow() override;
+  UpdateButton updateButton();
 
 protected:
   // Asks to save, discard or keep unsaved labels.
@@ -212,6 +215,7 @@ private:
   CommandPalette* palette_ = nullptr;
   std::vector<ProbeCard*> probeCards_;
   Notice* notice_ = nullptr;
+  QToolButton* updateButton_ = nullptr;
   QTimer* probeTimer_ = nullptr;
   QPointF probePos_;            // in vtkWidget_, where the last probe was asked for
   std::optional<ProbeHit> pin_; // where a click pinned the probe, while Probe is on

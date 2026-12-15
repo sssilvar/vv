@@ -1,12 +1,65 @@
 #pragma once
 
-#include <optional>
-#include <string>
+#include <QCryptographicHash>
+#include <QProcess>
+#include <QTemporaryFile>
+#include <functional>
+#include <memory>
+#include <utility>
 
-// True when release tag `candidate` ("v1.2.3" or "1.2.3") is newer than `current`.
-// Returns nullopt when either is not MAJOR.MINOR.PATCH.
-std::optional<bool> isNewerVersion(const std::string& candidate, const std::string& current);
+struct Package {
+  QString executable;
+  QString suffix;
 
-// Implements `vv update`: installs the latest GitHub release over the running
-// package. Returns the process exit code.
-int runSelfUpdate(int argc, char* argv[]);
+  static Package current(const QString& binary);
+  QString target() const;
+  QString pendingKey() const;
+  // Empty on success or when there is nothing to apply. A failed relaunch restores the old copy.
+  QString apply(const std::function<bool()>& relaunch) const;
+};
+
+class SelfUpdate : public QObject {
+  Q_OBJECT
+
+public:
+  explicit SelfUpdate(Package package);
+  ~SelfUpdate() override;
+  void check();
+  void download();
+  void cancel();
+
+signals:
+  void available(const QString& tag);
+  void finished(const QString& message, bool error);
+
+private:
+  void complete(int code, QProcess::ExitStatus status);
+  void fetch(const QString& url);
+
+  Package package_;
+  QString tag_;
+  QString asset_;
+  QString digest_;
+  std::unique_ptr<QTemporaryFile> file_;
+  QCryptographicHash hash_{QCryptographicHash::Sha256};
+  bool canceled_ = false;
+  QProcess curl_;
+};
+
+int runSelfUpdate(int argc, char* argv[], const Package& package);
+
+class QMainWindow;
+class QToolButton;
+
+struct UpdateButton {
+  using Notify = std::function<void(const QString&, bool)>;
+  UpdateButton(QToolButton& button, Notify callback) : icon(button), notify(std::move(callback)) {}
+
+  QToolButton& icon;
+  Notify notify;
+};
+
+void setupUpdates(QMainWindow& window,
+                  UpdateButton button,
+                  const Package& package,
+                  const QString& failure);

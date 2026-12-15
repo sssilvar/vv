@@ -31,6 +31,7 @@ enum class Lucide {
   Wind,
   RotateCcw,
   Camera,
+  MonitorDown,
   Play,
   Pause,
   ChevronFirst,

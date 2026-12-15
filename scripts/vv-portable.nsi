@@ -9,6 +9,8 @@
 ; Driven entirely from the command line by scripts/package-windows.sh:
 ;   makensis -DVERSION=.. -DCACHEKEY=.. -DSTAGE_DIR=<win> -DOUTFILE=<win> vv-portable.nsi
 
+!include "FileFunc.nsh"
+
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user      ; per-user, never prompts for elevation
@@ -27,6 +29,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "vv"
 
 Section
+  System::Call 'kernel32::GetCurrentDirectoryW(i ${NSIS_MAX_STRLEN}, w .r1)'
   ; Fast path: this build is already unpacked — skip extraction, just relaunch.
   IfFileExists "$INSTDIR\ok.marker" launch
 
@@ -38,8 +41,11 @@ Section
   FileClose $0
 
 launch:
-  ; Forward argv (e.g. a mesh file dropped on / double-clicked into the exe)
-  ; to the real binary — vv, unlike a plain GUI app, is driven by file args.
-  SetOutPath "$INSTDIR"
-  Exec '"$INSTDIR\vv.exe" $CMDLINE'
+  ; Keep relative mesh paths relative to the caller and update the portable
+  ; launcher on restart, leaving the running build in its own cache.
+  SetOutPath "$1"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "VV_PORTABLE", w "$EXEPATH")'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "VV_PORTABLE_BINARY", w "$INSTDIR\vv.exe")'
+  ${GetParameters} $0
+  Exec '"$INSTDIR\vv.exe" $0'
 SectionEnd

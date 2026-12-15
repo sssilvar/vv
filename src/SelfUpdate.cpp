@@ -3,258 +3,325 @@
 #include "version.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
-#include <QOperatingSystemVersion>
-#include <QProcess>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLockFile>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
-#include <QStringList>
+#include <QSysInfo>
 #include <QTemporaryDir>
-#include <array>
+#include <QTimer>
+#include <QVersionNumber>
 #include <iostream>
-#include <nlohmann/json.hpp>
-#include <sstream>
+#include <utility>
 
 namespace {
 
-constexpr const char* kRepo = "sssilvar/vv";
+const QString kMac = QStringLiteral("aarch64-apple-darwin.tar.gz");
+const QString kLinux = QStringLiteral("x86_64-unknown-linux-gnu");
+const QString kRepo = QStringLiteral("sssilvar/vv");
 
-std::optional<std::array<long, 3>> parseVersion(std::string text) {
-  if (!text.empty() && text.front() == 'v') {
-    text.erase(0, 1);
-  }
-  std::istringstream input(text);
-  std::array<long, 3> parts{};
-  char dot1 = '\0';
-  char dot2 = '\0';
-  if (!(input >> parts[0] >> dot1 >> parts[1] >> dot2 >> parts[2]) || dot1 != '.' || dot2 != '.' ||
-      parts[0] < 0 || parts[1] < 0 || parts[2] < 0) {
-    return std::nullopt;
-  }
-  input.peek();
-  if (!input.eof()) {
-    return std::nullopt;
-  }
-  return parts;
+QSettings settings() {
+  return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "vv", "vv");
 }
 
-// curl ships with macOS, Linux distributions and Windows 10+, which avoids
-// linking Qt Network and an OpenSSL runtime into every package.
-bool runTool(const QString& program, const QStringList& arguments, QByteArray* output = nullptr) {
-  QProcess process;
-  process.setProcessChannelMode(output ? QProcess::SeparateChannels : QProcess::ForwardedChannels);
-  process.start(program, arguments);
-  if (!process.waitForStarted(10000)) {
-    std::cerr << "vv: cannot run " << program.toStdString() << '\n';
-    return false;
-  }
-  // Downloads are bounded by curl's own --max-time.
-  process.waitForFinished(-1);
-  if (output) {
-    *output = process.readAllStandardOutput();
-    std::cerr << process.readAllStandardError().toStdString();
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-    std::cerr << "vv: " << program.toStdString() << " failed\n";
-    return false;
-  }
-  return true;
+QVersionNumber version(QString tag) {
+  if (tag.startsWith('v'))
+    tag.remove(0, 1);
+  auto number = QVersionNumber::fromString(tag);
+  if (number.segmentCount() != 3 || number.toString() != tag)
+    return {};
+  return number;
 }
 
-bool download(const QString& url, const QString& destination) {
-  return runTool(QStringLiteral("curl"),
-                 {QStringLiteral("--fail"),
-                  QStringLiteral("--location"),
-                  QStringLiteral("--progress-bar"),
-                  QStringLiteral("--connect-timeout"),
-                  QStringLiteral("15"),
-                  QStringLiteral("--max-time"),
-                  QStringLiteral("900"),
-                  QStringLiteral("--output"),
-                  destination,
-                  url});
-}
-
-std::optional<std::string> latestTag() {
-  QByteArray body;
-  if (!runTool(QStringLiteral("curl"),
-               {QStringLiteral("--fail"),
-                QStringLiteral("--silent"),
-                QStringLiteral("--show-error"),
-                QStringLiteral("--location"),
-                QStringLiteral("--max-time"),
-                QStringLiteral("30"),
-                QStringLiteral("--header"),
-                QStringLiteral("Accept: application/vnd.github+json"),
-                QStringLiteral("https://api.github.com/repos/%1/releases/latest")
-                    .arg(QLatin1String(kRepo))},
-               &body)) {
-    return std::nullopt;
-  }
-  const auto json = nlohmann::json::parse(body.toStdString(), nullptr, false);
-  if (!json.is_object() || !json.contains("tag_name") || !json["tag_name"].is_string()) {
-    std::cerr << "vv: unexpected response from GitHub\n";
-    return std::nullopt;
-  }
-  return json["tag_name"].get<std::string>();
-}
-
-QString assetUrl(const std::string& tag, const QString& asset) {
-  return QStringLiteral("https://github.com/%1/releases/download/%2/%3")
-      .arg(QLatin1String(kRepo), QString::fromStdString(tag), asset);
-}
-
-// Rename-based swaps keep a running copy valid on Unix: the process keeps the
-// old inode open while the path points at the new file.
-bool replaceFile(const QString& replacement, const QString& target) {
-  QFile::setPermissions(replacement, QFile::permissions(target));
-  const QString backup = target + QStringLiteral(".old");
-  QFile::remove(backup);
-  if (!QFile::rename(target, backup)) {
-    std::cerr << "vv: cannot replace " << target.toStdString() << '\n';
-    return false;
-  }
-  if (!QFile::rename(replacement, target)) {
-    QFile::rename(backup, target);
-    std::cerr << "vv: cannot replace " << target.toStdString() << '\n';
-    return false;
-  }
-  QFile::remove(backup);
-  return true;
-}
-
-bool extract(const QString& archive, const QString& directory) {
-  return runTool(QStringLiteral("tar"),
-                 {QStringLiteral("-xzf"), archive, QStringLiteral("-C"), directory});
-}
-
-// Release tarballs extract into a prefix as bin/vv -> ../lib/vv/bin/vv.
-bool installMacOSBundle(const std::string& tag, const QString& executable) {
-  QDir bundle = QFileInfo(executable).dir();
-  if (bundle.dirName() != QLatin1String("bin") || !bundle.cdUp() ||
-      bundle.dirName() != QLatin1String("vv") || !bundle.cdUp() ||
-      bundle.dirName() != QLatin1String("lib") || !bundle.cdUp()) {
-    std::cerr << "vv: " << executable.toStdString()
-              << " is not a release install; update it the way it was installed\n";
-    return false;
-  }
-  const QString prefix = bundle.absolutePath();
-  QTemporaryDir work(prefix + QStringLiteral("/.vv-update-XXXXXX"));
-  if (!work.isValid()) {
-    std::cerr << "vv: cannot write to " << prefix.toStdString() << '\n';
-    return false;
-  }
-  const QString archive = work.filePath(QStringLiteral("vv.tar.gz"));
-  const QString asset =
-      QStringLiteral("vv-%1-aarch64-apple-darwin.tar.gz").arg(QString::fromStdString(tag));
-  if (!download(assetUrl(tag, asset), archive) || !extract(archive, work.path())) {
-    return false;
-  }
-  const QString current = prefix + QStringLiteral("/lib/vv");
-  const QString fresh = work.filePath(QStringLiteral("lib/vv"));
-  const QString old = work.filePath(QStringLiteral("previous"));
-  if (!QDir().rename(current, old)) {
-    std::cerr << "vv: cannot replace " << current.toStdString() << '\n';
-    return false;
-  }
-  if (!QDir().rename(fresh, current)) {
-    QDir().rename(old, current);
-    std::cerr << "vv: cannot replace " << current.toStdString() << '\n';
-    return false;
-  }
-  return true;
-}
-
-// The portable .exe launches a copy unpacked under %LOCALAPPDATA%, so the
-// file the user starts is unknown here; hand them the new one instead.
-bool installWindowsPortable(const std::string& tag) {
-  const QString asset = QStringLiteral("vv-%1-x86_64-windows.exe").arg(QString::fromStdString(tag));
-  QString folder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-  if (folder.isEmpty()) {
-    folder = QDir::currentPath();
-  }
-  const QString destination = QDir(folder).filePath(asset);
-  if (!download(assetUrl(tag, asset), destination)) {
-    return false;
-  }
-  std::cout << "Downloaded " << QDir::toNativeSeparators(destination).toStdString()
-            << "; run it in place of the previous vv .exe\n";
-  return true;
-}
-
-bool installLinuxBinary(const std::string& tag, const QString& executable) {
-  const QString name = QString::fromStdString(tag);
-  const QByteArray appImage = qgetenv("APPIMAGE");
-  const QString target = appImage.isEmpty() ? executable : QString::fromLocal8Bit(appImage);
-  QTemporaryDir work(QFileInfo(target).absolutePath() + QStringLiteral("/.vv-update-XXXXXX"));
-  if (!work.isValid()) {
-    std::cerr << "vv: cannot write next to " << target.toStdString() << '\n';
-    return false;
-  }
-  if (!appImage.isEmpty()) {
-    const QString fresh = work.filePath(QStringLiteral("vv.AppImage"));
-    return download(
-               assetUrl(tag, QStringLiteral("vv-%1-x86_64-unknown-linux-gnu.AppImage").arg(name)),
-               fresh) &&
-           replaceFile(fresh, target);
-  }
-  const QString archive = work.filePath(QStringLiteral("vv.tar.gz"));
-  return download(
-             assetUrl(tag, QStringLiteral("vv-%1-x86_64-unknown-linux-gnu-bin.tar.gz").arg(name)),
-             archive) &&
-         extract(archive, work.path()) && replaceFile(work.filePath(QStringLiteral("vv")), target);
-}
-
-// Chosen without #if: every platform compiles all three installers, so one
-// that another platform runs cannot break unnoticed.
-bool install(const std::string& tag, const QString& executable) {
-  switch (QOperatingSystemVersion::currentType()) {
-  case QOperatingSystemVersion::MacOS:
-    return installMacOSBundle(tag, executable);
-  case QOperatingSystemVersion::Windows:
-    return installWindowsPortable(tag);
-  default:
-    return installLinuxBinary(tag, executable);
-  }
+bool verified(const QString& path, const QString& digest) {
+  QFile file(path);
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  return file.open(QIODevice::ReadOnly) && hash.addData(&file) &&
+         digest == "sha256:" + QString::fromLatin1(hash.result().toHex());
 }
 
 } // namespace
 
-std::optional<bool> isNewerVersion(const std::string& candidate, const std::string& current) {
-  const auto a = parseVersion(candidate);
-  const auto b = parseVersion(current);
-  if (!a || !b) {
-    return std::nullopt;
+Package Package::current(const QString& binary) {
+  const QString arch = QSysInfo::buildCpuArchitecture();
+  const QString os = QSysInfo::kernelType();
+  if (os == "darwin" && arch == "arm64" && binary.endsWith("/lib/vv/bin/vv"))
+    return {binary, kMac};
+  if (os == "winnt" && arch == "x86_64" && !qEnvironmentVariableIsEmpty("VV_PORTABLE") &&
+      !binary.isEmpty() &&
+      QFileInfo(qEnvironmentVariable("VV_PORTABLE_BINARY")) == QFileInfo(binary))
+    return {QFileInfo(qEnvironmentVariable("VV_PORTABLE")).canonicalFilePath(),
+            "x86_64-windows.exe"};
+  if (os == "linux" && arch == "x86_64") {
+    const QString image = qEnvironmentVariable("APPIMAGE");
+    // A shell inside another AppImage also passes APPIMAGE to its children.
+    const QString mount = QDir(qEnvironmentVariable("APPDIR")).canonicalPath();
+    if (!image.isEmpty() && !qEnvironmentVariableIsEmpty("APPDIR") && !mount.isEmpty() &&
+        binary.startsWith(mount + "/"))
+      return {QFileInfo(image).canonicalFilePath(), kLinux + ".AppImage"};
+    if (VV_LINUX_RELEASE)
+      return {binary, kLinux + "-bin.tar.gz"};
   }
-  return *a > *b;
+  return {};
 }
 
-int runSelfUpdate(int argc, char* argv[]) {
+QString Package::target() const {
+  return suffix == kMac ? QDir::cleanPath(executable + "/../..") : executable;
+}
+
+QString Package::pendingKey() const {
+  return "updates/pending/" +
+         QString::fromLatin1(
+             QCryptographicHash::hash(executable.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+QString Package::apply(const std::function<bool()>& relaunch) const {
+  if (executable.isEmpty())
+    return {};
+  auto store = settings();
+  const QString key = pendingKey();
+  if (!store.contains(key))
+    return {};
+  const QString parent = QFileInfo(target()).absolutePath();
+  QLockFile lock(parent + "/.vv-update.lock");
+  if (!lock.tryLock())
+    return "Could not lock the installation for updating.";
+  store.sync();
+  const QStringList pending = store.value(key).toStringList();
+  store.remove(key);
+  store.sync();
+  if (store.status() != QSettings::NoError || pending.size() != 3)
+    return "Could not read or clear the pending update.";
+
+  const QString path = pending.at(0);
+  if (QFileInfo(path).absolutePath() != parent ||
+      !QFileInfo(path).fileName().startsWith(".vv-download-") || QFileInfo(path).isSymLink())
+    return "Invalid pending update.";
+  QFile download(path);
+  if (version(pending.at(1)) <= version(VV_VERSION)) {
+    download.remove();
+    return {};
+  }
+  QTemporaryDir work(parent + "/.vv-update-XXXXXX");
+  const QString archive = work.filePath(suffix.endsWith(".exe") ? "package.exe" : "package");
+  if (!work.isValid() || !download.rename(archive)) {
+    download.remove();
+    return "Cannot write beside the installed copy of vv.";
+  }
+  if (!verified(archive, pending.at(2)))
+    return "Update checksum failed. Please download the update again.";
+
+  QString fresh = archive;
+  if (suffix.endsWith(".tar.gz")) {
+    QProcess tar;
+    tar.start("tar", {"-xzf", archive, "-C", work.path()});
+    if (!tar.waitForFinished(120000) || tar.exitStatus() != QProcess::NormalExit ||
+        tar.exitCode() != 0)
+      return "Could not unpack the update with tar.";
+    fresh = work.filePath(suffix == kMac ? "lib/vv" : "vv");
+  }
+  if (suffix != kMac && !suffix.endsWith(".exe") &&
+      !QFile::setPermissions(fresh, QFile::permissions(executable)))
+    return "Cannot set permissions on the updated executable.";
+  const QFileInfo next(suffix == kMac ? fresh + "/bin/vv" : fresh);
+  if (!next.isFile() || (!suffix.endsWith(".exe") && !next.isExecutable()))
+    return "The update has no executable.";
+
+  // A successful exec alone does not mean the loader found Qt and VTK.
+  // The Windows launcher unpacks asynchronously, so it cannot report this.
+  if (!suffix.endsWith(".exe")) {
+    QProcess probe;
+    probe.start(next.filePath(), QStringList{"--version"});
+    if (!probe.waitForFinished(30000) || probe.exitStatus() != QProcess::NormalExit ||
+        probe.exitCode() != 0 ||
+        !probe.readAllStandardOutput().startsWith(
+            "vv version " + version(pending.at(1)).toString().toLatin1() + " "))
+      return "The downloaded version failed its startup check.";
+  }
+
+  const QString old = work.filePath("previous");
+  QDir dir;
+  if (!dir.rename(target(), old))
+    return "Cannot replace the installed copy of vv.";
+  if (dir.rename(fresh, target())) {
+    if (relaunch())
+      return {};
+    dir.rename(target(), fresh);
+  }
+  if (!dir.rename(old, target())) {
+    work.setAutoRemove(false);
+    return "Could not restore vv. The previous copy is at " + old;
+  }
+  return "Could not install the update. Restored the previous copy.";
+}
+
+SelfUpdate::SelfUpdate(Package package) : package_(std::move(package)) {
+  connect(&curl_,
+          qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+          this,
+          &SelfUpdate::complete);
+  connect(&curl_, &QProcess::readyReadStandardOutput, this, [this]() {
+    if (file_) {
+      const auto chunk = curl_.readAllStandardOutput();
+      hash_.addData(chunk);
+      if (file_->write(chunk) != chunk.size())
+        curl_.kill();
+    } else if (curl_.bytesAvailable() > 2097152) {
+      curl_.kill();
+    }
+  });
+  connect(&curl_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart) {
+      file_.reset();
+      emit finished("Could not start curl. Check your PATH.", true);
+    }
+  });
+}
+
+SelfUpdate::~SelfUpdate() {
+  curl_.disconnect(this);
+  cancel();
+  curl_.waitForFinished(1000);
+}
+
+void SelfUpdate::cancel() {
+  canceled_ = true;
+  if (curl_.state() != QProcess::NotRunning)
+    curl_.kill();
+}
+
+void SelfUpdate::fetch(const QString& url) {
+  // Keep curl asynchronous without adding a Qt Network/TLS runtime to each package.
+  QStringList args{"-q",
+                   "-fsSL",
+                   "--proto",
+                   "=https",
+                   "--max-time",
+                   file_ ? "900" : "30",
+                   "--max-filesize",
+                   file_ ? "536870912" : "2097152"};
+  canceled_ = false;
+  const QString curl = QStandardPaths::findExecutable("curl");
+  if (curl.isEmpty()) {
+    file_.reset();
+    emit finished("Could not find curl. Check your PATH.", true);
+    return;
+  }
+  curl_.start(curl, args << url);
+}
+
+void SelfUpdate::check() {
+  if (settings().contains(package_.pendingKey())) {
+    emit finished("An update is ready for the next launch.", false);
+    return;
+  }
+  fetch("https://api.github.com/repos/" + kRepo + "/releases/latest");
+}
+
+void SelfUpdate::download() {
+  file_ = std::make_unique<QTemporaryFile>(QFileInfo(package_.target()).absolutePath() +
+                                           "/.vv-download-XXXXXX");
+  if (!file_->open()) {
+    file_.reset();
+    emit finished("Cannot write beside the installed copy of vv.", true);
+    return;
+  }
+  hash_.reset();
+  fetch("https://github.com/" + kRepo + "/releases/download/" + tag_ + "/" + asset_);
+}
+
+void SelfUpdate::complete(int code, QProcess::ExitStatus status) {
+  if (canceled_ || status != QProcess::NormalExit || code != 0) {
+    file_.reset();
+    emit finished("Update request failed. Check your connection and try again.", true);
+    return;
+  }
+
+  if (file_) {
+    auto file = std::move(file_);
+    if (!file->flush() || digest_ != "sha256:" + QString::fromLatin1(hash_.result().toHex())) {
+      emit finished("Update checksum failed. Please download the update again.", true);
+      return;
+    }
+    QLockFile lock(QFileInfo(file->fileName()).absolutePath() + "/.vv-update.lock");
+    if (!lock.tryLock() || settings().contains(package_.pendingKey())) {
+      emit finished("Another update is already in progress.", true);
+      return;
+    }
+    auto store = settings();
+    store.setValue(package_.pendingKey(), QStringList{file->fileName(), tag_, digest_});
+    store.sync();
+    if (store.status() != QSettings::NoError) {
+      emit finished("Could not save the pending update.", true);
+      return;
+    }
+    file->setAutoRemove(false);
+    file.reset();
+    lock.unlock();
+    emit finished("vv " + version(tag_).toString() + " will be installed on the next launch.",
+                  false);
+    return;
+  }
+
+  const auto release = QJsonDocument::fromJson(curl_.readAllStandardOutput()).object();
+  tag_ = release.value("tag_name").toString();
+  const auto candidate = version(tag_);
+  if (candidate.isNull()) {
+    emit finished("Invalid release information from GitHub.", true);
+  } else if (candidate <= version(VV_VERSION)) {
+    emit finished("vv " VV_VERSION " is up to date.", false);
+  } else if (package_.executable.isEmpty()) {
+    emit finished("vv " + candidate.toString() +
+                      " is available. Update this build the way you installed it.",
+                  true);
+  } else {
+    asset_ = "vv-" + tag_ + "-" + package_.suffix;
+    const auto assets = release.value("assets").toArray();
+    for (const auto asset : assets) {
+      const auto item = asset.toObject();
+      if (item.value("name").toString() == asset_) {
+        digest_ = item.value("digest").toString();
+        if (QRegularExpression("^sha256:[0-9a-f]{64}$").match(digest_).hasMatch()) {
+          emit available(candidate.toString());
+          return;
+        }
+      }
+    }
+    emit finished("No verifiable package is available for this platform.", true);
+  }
+}
+
+int runSelfUpdate(int argc, char* argv[], const Package& package) {
   if (argc != 2) {
     std::cerr << "Usage: vv update\n";
     return 1;
   }
   QCoreApplication app(argc, argv);
-  const QString executable = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
-
-  const auto tag = latestTag();
-  if (!tag) {
-    return 1;
-  }
-  const auto newer = isNewerVersion(*tag, VV_VERSION);
-  if (!newer) {
-    std::cerr << "vv: cannot compare release " << *tag << " with " << VV_VERSION << '\n';
-    return 1;
-  }
-  if (!*newer) {
-    std::cout << "vv " << VV_VERSION << " is up to date\n";
-    return 0;
-  }
-  std::cout << "Updating vv " << VV_VERSION << " to " << *tag << '\n';
-  if (!install(*tag, executable)) {
-    return 1;
-  }
-  std::cout << "vv updated to " << *tag << '\n';
-  return 0;
+  SelfUpdate update(package);
+  QString offered;
+  QObject::connect(&update, &SelfUpdate::available, &app, [&](const QString& tag) {
+    offered = tag;
+    std::cout << "Downloading vv " << tag.toStdString() << '\n';
+    update.download();
+  });
+  QObject::connect(&update, &SelfUpdate::finished, &app, [&](const QString& message, bool error) {
+    const QString failure = error               ? message
+                            : offered.isEmpty() ? QString()
+                                                : package.apply([] { return true; });
+    if (!failure.isEmpty())
+      std::cerr << "vv: " << failure.toStdString() << '\n';
+    else
+      std::cout << (offered.isEmpty() ? message.toStdString()
+                                      : "Updated vv to " + offered.toStdString())
+                << '\n';
+    QCoreApplication::exit(failure.isEmpty() ? 0 : 1);
+  });
+  QTimer::singleShot(0, &update, &SelfUpdate::check);
+  return QCoreApplication::exec();
 }

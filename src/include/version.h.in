@@ -1,3 +1,4 @@
 #pragma once
 #define VV_VERSION "@PROJECT_VERSION@"
 #define VV_BUILD_DATE "@VV_BUILD_DATE@"
+#cmakedefine01 VV_LINUX_RELEASE
