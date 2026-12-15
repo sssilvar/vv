@@ -1,5 +1,4 @@
-#include "XdmfMeshParser.h"
-
+#include "MeshParser.h"
 #include "ScalarField.h"
 #include "TemporalSource.h"
 
@@ -296,16 +295,7 @@ void collectGrids(vtkXMLDataElement* root, std::vector<vtkXMLDataElement*>& out)
 
 } // namespace
 
-XdmfMeshParser::XdmfMeshParser() = default;
-XdmfMeshParser::~XdmfMeshParser() = default;
-
-bool XdmfMeshParser::canParse(const std::string& filename) {
-  const std::string ext = std::filesystem::path(filename).extension().string();
-  return ext == ".xdmf" || ext == ".xmf";
-}
-
-std::vector<vtkSmartPointer<vtkDataSet>> XdmfMeshParser::parse(const std::string& filename) {
-  temporal_.reset();
+parser::Result parser::xdmf(const std::string& filename) {
   vtkSmartPointer<vtkXMLDataElement> root = vtkSmartPointer<vtkXMLDataElement>::Take(
       vtkXMLUtilities::ReadElementFromFile(filename.c_str()));
   vtkXMLDataElement* domain = childNamed(root, "Domain");
@@ -454,9 +444,8 @@ std::vector<vtkSmartPointer<vtkDataSet>> XdmfMeshParser::parse(const std::string
     it = complete ? std::next(it) : attributes.erase(it);
   }
 
-  std::vector<vtkSmartPointer<vtkDataSet>> result{mesh};
   if (attributes.empty()) {
-    return result;
+    return {{mesh}};
   }
 
   auto source = std::make_shared<XdmfTemporalSource>(file, attributes, times, numPoints, numCells);
@@ -475,6 +464,5 @@ std::vector<vtkSmartPointer<vtkDataSet>> XdmfMeshParser::parse(const std::string
   } else {
     mesh->GetPointData()->SetActiveScalars(first.c_str());
   }
-  temporal_ = source;
-  return result;
+  return {{mesh}, std::move(source)};
 }

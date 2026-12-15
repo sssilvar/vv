@@ -1,10 +1,6 @@
-#include "JsonMeshParser.h"
-
-#include "mesh_utils.h"
+#include "MeshParser.h"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -13,7 +9,6 @@
 #include <string>
 #include <vector>
 #include <vtkCellArray.h>
-#include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkIntArray.h>
 #include <vtkNew.h>
@@ -21,7 +16,6 @@
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
-#include <vtkStringArray.h>
 
 namespace {
 
@@ -50,23 +44,6 @@ const json* meshPartArray(const json& root) {
     }
   }
   return nullptr;
-}
-
-bool looksLikeJsonMesh(const json& value) {
-  if (isMeshPart(value)) {
-    return true;
-  }
-  const json* parts = meshPartArray(value);
-  return parts != nullptr &&
-         (isMeshPart(*parts) ||
-          (!parts->empty() && std::all_of(parts->begin(), parts->end(), isMeshPart)));
-}
-
-std::string partName(const json& part) {
-  if (part.contains("name") && part["name"].is_string()) {
-    return part["name"].get<std::string>();
-  }
-  return {};
 }
 
 bool addNormals(vtkPolyData* poly, const json& part, size_t pointCount) {
@@ -104,12 +81,8 @@ bool addColor(vtkPolyData* poly, const json& part) {
     return false;
   }
 
-  vtkNew<vtkFloatArray> colorArray;
-  colorArray->SetName("vv_part_color");
-  colorArray->SetNumberOfComponents(3);
-  colorArray->InsertNextTuple3(
-      color[0].get<double>(), color[1].get<double>(), color[2].get<double>());
-  poly->GetFieldData()->AddArray(colorArray);
+  parser::setPartColor(
+      poly, color[0].get<double>(), color[1].get<double>(), color[2].get<double>());
   return true;
 }
 
@@ -154,14 +127,9 @@ vtkSmartPointer<vtkPolyData> parsePart(const json& part) {
     poly->SetPoints(points);
     poly->SetPolys(triangles);
 
-    const std::string name = partName(part);
-    if (!name.empty()) {
-      vtkNew<vtkStringArray> nameArray;
-      nameArray->SetName("vv_part_name");
-      nameArray->InsertNextValue(name);
-      poly->GetFieldData()->AddArray(nameArray);
+    if (part.contains("name") && part["name"].is_string()) {
+      parser::setPartName(poly, part["name"].get<std::string>());
     }
-
     if (!addNormals(poly, part, pointCount)) {
       return nullptr;
     }
@@ -175,26 +143,7 @@ vtkSmartPointer<vtkPolyData> parsePart(const json& part) {
   }
 }
 
-std::optional<std::array<unsigned char, 3>> hexToRGB(std::string hex) {
-  if (!hex.empty() && hex[0] == '#')
-    hex.erase(0, 1);
-
-  if (hex.size() != 6)
-    return std::nullopt;
-
-  for (char c : hex)
-    if (!std::isxdigit(static_cast<unsigned char>(c)))
-      return std::nullopt;
-
-  unsigned long v = std::stoul(hex, nullptr, 16);
-  return std::array<unsigned char, 3>{
-      static_cast<unsigned char>((v >> 16) & 0xFF),
-      static_cast<unsigned char>((v >> 8) & 0xFF),
-      static_cast<unsigned char>(v & 0xFF),
-  };
-}
-
-void parseMeshPainterScalar(const json& root, vtkSmartPointer<vtkPolyData>* poly) {
+void parseMeshPainterScalar(const json& root, vtkPolyData* mesh) {
   if (!root.contains("indices")) {
     return;
   }
@@ -209,7 +158,6 @@ void parseMeshPainterScalar(const json& root, vtkSmartPointer<vtkPolyData>* poly
   const json groups = indices[0].is_number_integer() ? json::array({indices}) : indices;
   const json hexes = indices[0].is_number_integer() ? json::array({"#ff0000"})
                                                     : root.value("colors", json::array());
-  const auto mesh = poly->GetPointer();
   const vtkIdType nPts = mesh->GetNumberOfPoints();
 
   // 1 + 0xRRGGBB per painted point, 0 elsewhere: equal colors share a value across files.
@@ -219,11 +167,12 @@ void parseMeshPainterScalar(const json& root, vtkSmartPointer<vtkPolyData>* poly
   labels->Fill(0);
 
   for (size_t i = 0; i < groups.size(); i++) {
-    const auto rgb = i < hexes.size() && hexes[i].is_string() ? hexToRGB(hexes[i]) : std::nullopt;
+    const auto rgb =
+        i < hexes.size() && hexes[i].is_string() ? parser::hexColor(hexes[i]) : std::nullopt;
     if (!rgb) {
       continue;
     }
-    const int label = 1 + ((*rgb)[0] << 16 | (*rgb)[1] << 8 | (*rgb)[2]);
+    const int label = 1 + *rgb;
     for (vtkIdType id : groups[i]) {
       if (id >= 0 && id < nPts) {
         labels->SetValue(id, label);
@@ -236,77 +185,41 @@ void parseMeshPainterScalar(const json& root, vtkSmartPointer<vtkPolyData>* poly
 
 } // namespace
 
-JsonMeshParser::~JsonMeshParser() = default;
-
-std::vector<vtkSmartPointer<vtkDataSet>> JsonMeshParser::parse(const std::string& filename) {
-  std::vector<vtkSmartPointer<vtkDataSet>> meshes;
-  std::ifstream file(filename);
-  if (!file.is_open()) {
-    return meshes;
-  }
-
+std::optional<parser::Result> parser::tryJson(const std::string& filename) {
   json root;
+  std::ifstream file(filename);
+  if (!file)
+    return std::nullopt;
   try {
     file >> root;
-  } catch (const json::exception& e) {
-    std::cerr << "Failed to read JSON mesh: " << filename << ": " << e.what() << '\n';
-    return meshes;
+  } catch (const json::exception&) {
+    return std::nullopt;
   }
 
-  if (isMeshPart(root)) {
-    auto poly = parsePart(root);
-    if (poly) {
-      meshes.push_back(poly);
-    }
-    return meshes;
-  }
+  const json* parts = isMeshPart(root) ? &root : meshPartArray(root);
+  if (!parts)
+    return std::nullopt;
 
-  const json* parts = meshPartArray(root);
-  if (!parts) {
-    return meshes;
-  }
+  Result result;
   if (isMeshPart(*parts)) {
     auto poly = parsePart(*parts);
-    if (poly) {
+    if (poly && parts != &root) {
       try {
-        parseMeshPainterScalar(root, &poly);
+        parseMeshPainterScalar(root, poly);
       } catch (const json::exception& e) {
         std::cerr << "vv: ignoring malformed mesh painter scalars: " << e.what() << '\n';
       }
-      meshes.push_back(poly);
     }
-    return meshes;
+    if (poly)
+      result.parts.push_back(poly);
+    return result;
   }
 
+  if (parts->empty() || !std::all_of(parts->begin(), parts->end(), isMeshPart))
+    return std::nullopt;
   for (const auto& part : *parts) {
-    if (!isMeshPart(part)) {
-      continue;
-    }
-    auto poly = parsePart(part);
-    if (poly) {
-      meshes.push_back(poly);
-    }
+    if (auto poly = parsePart(part))
+      result.parts.push_back(poly);
   }
-  return meshes;
-}
-
-bool JsonMeshParser::canParse(const std::string& filename) {
-  const std::string header = readHeader(filename, 64);
-  const size_t first = header.find_first_not_of(" \t\r\n");
-  if (first == std::string::npos || (header[first] != '[' && header[first] != '{')) {
-    return false;
-  }
-
-  std::ifstream file(filename);
-  if (!file.is_open()) {
-    return false;
-  }
-
-  try {
-    json root;
-    file >> root;
-    return looksLikeJsonMesh(root);
-  } catch (const json::exception&) {
-    return false;
-  }
+  return result;
 }

@@ -1,48 +1,18 @@
-#include "VTKHDFMeshParser.h"
-
+#include "MeshParser.h"
 #include "TemporalSource.h"
-#include "mesh_utils.h"
 
-#include <algorithm>
 #include <iostream>
 #include <vtkHDFReader.h>
 #include <vtkInformation.h>
 #include <vtkSmartPointer.h>
 #include <vtkStreamingDemandDrivenPipeline.h>
 
-namespace {
-
-bool hasHDF5Magic(const std::string& filename) {
-  // HDF5 superblock signature: \x89 H D F \r \n \x1a \n
-  static const char kMagic[8] = {'\x89', 'H', 'D', 'F', '\r', '\n', '\x1a', '\n'};
-  std::string header = readHeader(filename, 8);
-  if (header.size() < 8) {
-    return false;
-  }
-  return std::equal(std::begin(kMagic), std::end(kMagic), header.begin());
-}
-
-} // namespace
-
-VTKHDFMeshParser::VTKHDFMeshParser() = default;
-VTKHDFMeshParser::~VTKHDFMeshParser() = default;
-
-bool VTKHDFMeshParser::canParse(const std::string& filename) {
-  if (!endsWithIgnoreCase(filename, ".vtkhdf")) {
-    return false;
-  }
-  return hasHDF5Magic(filename);
-}
-
-std::vector<vtkSmartPointer<vtkDataSet>> VTKHDFMeshParser::parse(const std::string& filename) {
-  temporal_.reset();
-  std::vector<vtkSmartPointer<vtkDataSet>> meshes;
-
+parser::Result parser::vtkHdf(const std::string& filename) {
   vtkSmartPointer<vtkHDFReader> reader = vtkSmartPointer<vtkHDFReader>::New();
   reader->SetFileName(filename.c_str());
   if (!reader->CanReadFile(filename.c_str())) {
     std::cerr << "Not a readable VTKHDF file: " << filename << '\n';
-    return meshes;
+    return {};
   }
   reader->UpdateInformation();
 
@@ -61,19 +31,17 @@ std::vector<vtkSmartPointer<vtkDataSet>> VTKHDFMeshParser::parse(const std::stri
   auto* output = vtkDataSet::SafeDownCast(reader->GetOutputDataObject(0));
   if (!output || output->GetNumberOfPoints() == 0) {
     std::cerr << "Failed to read VTKHDF dataset: " << filename << '\n';
-    return meshes;
+    return {};
   }
 
   // Persistent dataset the mappers point at; playback shallow-copies new frames in.
   vtkSmartPointer<vtkDataSet> mesh;
   mesh.TakeReference(vtkDataSet::SafeDownCast(output->NewInstance()));
   mesh->ShallowCopy(output);
-  meshes.push_back(mesh);
+  if (timeValues.size() < 2)
+    return {{mesh}};
 
-  if (timeValues.size() > 1) {
-    temporal_ = std::make_shared<VTKHDFTemporalSource>();
-    std::static_pointer_cast<VTKHDFTemporalSource>(temporal_)->init(reader, std::move(timeValues));
-  }
-
-  return meshes;
+  auto source = std::make_shared<VTKHDFTemporalSource>();
+  source->init(reader, std::move(timeValues));
+  return {{mesh}, std::move(source)};
 }

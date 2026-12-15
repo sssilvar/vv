@@ -37,8 +37,7 @@ void VTKHDFTemporalSource::setActiveArrays(const std::vector<std::string>& scala
   // out of the output. Start with an empty cache for each array selection.
   vtkNew<vtkHDFReader> reader;
   reader->SetFileName(reader_->GetFileName());
-#if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 3, 0) &&                                            \
-    VTK_VERSION_NUMBER < VTK_VERSION_CHECK(9, 7, 0)
+#if VTK_MAJOR_VERSION == 9 && VTK_MINOR_VERSION >= 3 && VTK_MINOR_VERSION < 7
   reader->UseCacheOn();
 #endif
   reader->UpdateInformation();

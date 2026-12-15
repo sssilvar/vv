@@ -1,4 +1,5 @@
 #pragma once
+
 #include "Volume.h"
 
 #include <memory>
@@ -10,20 +11,30 @@
 
 class TemporalSource;
 
-class MeshParser {
-public:
-  virtual ~MeshParser();
-  // Parse the file and return a vector of vtkDataSet (empty on failure)
-  virtual std::vector<vtkSmartPointer<vtkDataSet>> parse(const std::string& filename) = 0;
-  // Return true if this parser can handle the file
-  virtual bool canParse(const std::string& filename) = 0;
-  // Valid after a successful parse(); null unless the file is a playable time series.
-  virtual std::shared_ptr<TemporalSource> temporal() const {
-    return nullptr;
-  }
-  // Valid after a successful parse(); the voxel grid behind the parts, if the file has one.
-  // A volume may come with no parts at all.
-  virtual std::optional<Volume> volume() const {
-    return std::nullopt;
-  }
+namespace parser {
+
+struct Result {
+  std::vector<vtkSmartPointer<vtkDataSet>> parts;
+  std::shared_ptr<TemporalSource> temporal = nullptr;
+  std::optional<Volume> volume = std::nullopt;
 };
+
+// nullopt means unrecognized. A recognized file with neither parts nor a volume failed to load.
+std::optional<Result> parseFile(const std::string& filename);
+std::optional<Result> tryJson(const std::string& filename);
+Result dif(const std::string& filename);
+Result xdmf(const std::string& filename);
+Result vtkHdf(const std::string& filename);
+Result legacyVtk(const std::string& filename);
+Result vtkXml(const std::string& filename);
+Result carto(const std::string& filename);
+Result freeSurfer(const std::string& filename);
+Result lsDyna(const std::string& filename);
+Result stl(const std::string& filename);
+Result nifti(const std::string& filename);
+
+void setPartName(vtkDataSet* mesh, const std::string& name);
+void setPartColor(vtkDataSet* mesh, double red, double green, double blue);
+std::optional<int> hexColor(const std::string& hex);
+
+} // namespace parser

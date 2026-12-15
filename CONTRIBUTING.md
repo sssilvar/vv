@@ -20,7 +20,7 @@ Keep changes focused, preserve public behavior and fix the underlying cause of f
 
 The Unix-only `stdin-errors` and `build-helper` checks are not registered on Windows. Tests and target wiring live in [tests/CMakeLists.txt](tests/CMakeLists.txt); shared warning and sanitizer flags come from `vv_options` in [CMakeLists.txt](CMakeLists.txt).
 
-New parsers must preserve recognition precedence: [buildParsers](src/MeshLoading.cpp) picks the first matching parser and does not retry another after parsing fails. Avoid broad recognition that captures another format. Stdin loses the source extension and directory; [stdin-errors](tests/StdinTests.cpp) protects copy error handling and temporary-file cleanup. Update the [input reference](docs/usage.md#inputs-and-command-line) when adding or changing a parser.
+Preserve the order of format checks in [parseFile](src/MeshParser.cpp). Return `std::nullopt` for an unrecognized format and an empty [result](src/include/MeshParser.h) for a recognized file that failed to load. A parse failure stops dispatch. Stdin loses the source extension and directory. [stdin-errors](tests/StdinTests.cpp) protects copy error handling and temporary-file cleanup. Update the [input reference](docs/usage.md#inputs-and-command-line) when adding or changing a parser.
 
 Compile platform-specific code on every platform when its APIs allow it, and select the platform in ordinary code, as [SelfUpdate.cpp](src/SelfUpdate.cpp) does with `QOperatingSystemVersion::currentType()`. Code inside `#if` is only checked by the platform that builds it, and its helpers become unused elsewhere.
 
