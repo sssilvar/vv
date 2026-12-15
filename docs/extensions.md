@@ -73,3 +73,9 @@ vv runs the command in that directory without invoking a shell. It appends two a
 For a transform that computes a scalar, declare `"pointScalar": "regions"` or `"cellScalar": "regions"` in the manifest. Use letters, digits, underscores, dots and hyphens, starting with a letter, digit or underscore. Write the result under the name supplied in the `VV_SCALAR_NAME` environment variable and preserve the existing arrays. vv checks for the requested field and prompts after computation, so replacing a field never requires a second run.
 
 Transforms receive a legacy VTK mesh. On the CLI, a transform without a declared scalar can also read an unrecognized input directly. A declared scalar requires a mesh vv can read so it can check existing names.
+
+## Build with a coding agent
+
+Run `vv extension build` in the project whose code you want to reuse. vv starts the installed `claude`, `codex` or `pi` CLI there. If several are on your PATH, choose one when prompted or run `vv extension build codex` directly.
+
+vv sends the extension interface as the first prompt and asks the agent to wait for your requirements. The agent uses its usual account and permissions. For example, ask it to wrap a segmentation function, save one integer region per point and preserve existing fields. Tell it how to locate any external code and models after installation.

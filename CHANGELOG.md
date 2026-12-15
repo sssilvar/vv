@@ -6,6 +6,7 @@
 - Install extensions from local directories or Git. Readers open additional formats, including OBJ and PLY with the PyVista example. Run a transform such as normals, then choose whether to show the result in the current window and save it when closing.
 - The normals example colors faces by the signed Z component of their normals without smoothing the surface. Press **V** to inspect the full vectors.
 - When an extension produces a scalar that already exists, choose whether to keep both or replace it.
+- Start Claude Code, Codex or Pi in your project with `vv extension build`. Test an extension directly from its directory before committing it.
 
 ### Changed
 

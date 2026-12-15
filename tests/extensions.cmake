@@ -154,4 +154,27 @@ check(3 "${VV}" case.MESH missing.vtk)
 check(1 "${VV}" extension run raw case.MESH ambiguous.vtk)
 check(0 "${VV}" extension run vendor case.MESH explicit.vtk)
 
+if(UNIX)
+  # Isolate PATH so a regression cannot launch a real agent.
+  set(ENV{PATH} "${root}")
+  check(1 "${VV}" extension build)
+  check(0 "${VV}" extension build --help)
+  file(WRITE "${root}/codex" [=[#!/bin/sh
+test "$#" = 1 || exit 2
+case "$1" in
+  *vv-extension.json*output.vtk*) ;;
+  *) exit 3 ;;
+esac
+test -x "$VV_EXECUTABLE" && test -f "input & mesh.vtk" || exit 4
+read -r line && echo "$line" && exit 23
+exit 5
+]=])
+  check(0 /bin/chmod +x "${root}/codex")
+  execute_process(COMMAND "${VV}" extension build WORKING_DIRECTORY "${repo}"
+    INPUT_FILE "${repo}/input & mesh.vtk" RESULT_VARIABLE result OUTPUT_VARIABLE stdout TIMEOUT 5)
+  if(NOT result STREQUAL "23" OR NOT stdout MATCHES "other data")
+    message(FATAL_ERROR "Agent session failed: ${result} ${stdout}")
+  endif()
+  check(1 "${VV}" extension build claude)
+endif()
 file(REMOVE_RECURSE "${root}")
