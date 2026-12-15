@@ -185,7 +185,7 @@ if [ "$RUN_CLANG_TIDY" = 1 ] || [ "$RUN_CLANG_TIDY_CHECK" = 1 ] || [ "$RUN_CLAZY
   while IFS= read -r -d '' f; do
     # The stdin test target is Unix-only, including when running from MSYS2.
     case "$analysis_platform/$f" in
-      MINGW*/tests/StdinTests.cpp|MSYS*/tests/StdinTests.cpp) continue ;;
+      MINGW*/tests/StdinTests.cpp|UCRT*/tests/StdinTests.cpp|MSYS*/tests/StdinTests.cpp) continue ;;
     esac
     analysis_files+=("$f")
   done \

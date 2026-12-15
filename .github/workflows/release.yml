@@ -68,19 +68,19 @@ jobs:
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-ccache
-            mingw-w64-x86_64-qt6-base
-            mingw-w64-x86_64-vtk
-            mingw-w64-x86_64-fast_float
-            mingw-w64-x86_64-hdf5
-            mingw-w64-x86_64-nlohmann-json
-            mingw-w64-x86_64-nsis
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-vtk
+            mingw-w64-ucrt-x86_64-fast_float
+            mingw-w64-ucrt-x86_64-hdf5
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-nsis
 
       - name: Configure + build (Linux)
         if: runner.os == 'Linux'
@@ -113,7 +113,7 @@ jobs:
             -DBUILD_TESTING=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_PREFIX_PATH="/mingw64"
+            -DCMAKE_PREFIX_PATH="/ucrt64"
           cmake --build build -j"$(nproc)"
 
       - name: Regression tests
@@ -191,7 +191,7 @@ jobs:
         shell: msys2 {0}
         # Staging, smoke test, and the portable-exe build all live in
         # scripts/package-windows.sh so the exact packaging is runnable locally
-        # (from an MSYS2 MINGW64 shell) before a tag is pushed. Produces a
+        # (from an MSYS2 UCRT64 shell) before a tag is pushed. Produces a
         # single portable .exe.
         run: |
           set -e

@@ -44,16 +44,16 @@ Build with `cmake --build build` and run `./build/vv mesh.vtk`. Intel Macs can b
 
 #### MSYS2 / MinGW
 
-CI and release builds use the **MSYS2 MINGW64** shell. Install its dependencies:
+Run these commands in the **MSYS2 UCRT64** shell used by CI and release builds.
 
 ```sh
 pacman -S --needed \
-  mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja \
-  mingw-w64-x86_64-qt6-base mingw-w64-x86_64-vtk \
-  mingw-w64-x86_64-fast_float mingw-w64-x86_64-hdf5 \
-  mingw-w64-x86_64-nlohmann-json
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-vtk \
+  mingw-w64-ucrt-x86_64-fast_float mingw-w64-ucrt-x86_64-hdf5 \
+  mingw-w64-ucrt-x86_64-nlohmann-json
 cmake -S . -B build -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/mingw64
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/ucrt64
 cmake --build build
 ./build/vv.exe mesh.vtk
 ```
@@ -141,6 +141,6 @@ Tags matching `v*` trigger the [release workflow](../.github/workflows/release.y
 | macOS Apple Silicon | `macdeployqt` bundles dependencies into a tar archive laid out for `~/.local`: `bin/vv` links to `lib/vv/bin/vv`, beside bundled frameworks and plugins. |
 | Windows x86_64      | [package-windows.sh](../scripts/package-windows.sh) stages dependencies, smoke-tests the bundle and builds a portable executable with NSIS.              |
 
-Run `scripts/package-windows.sh --help` from MINGW64 for local packaging options. End-user package selection and installation are in the [README](../README.md#install).
+Run `scripts/package-windows.sh --help` from UCRT64 for local packaging options. End-user package selection and installation are in the [README](../README.md#install).
 
 The [Docker workflow](../.github/workflows/docker.yml) separately builds a Linux image from the [Dockerfile](../Dockerfile) and publishes it to GHCR outside pull requests. The image builds vv against Ubuntu's Qt5/VTK packages; it does not configure GUI display forwarding or produce the release artifacts above.
