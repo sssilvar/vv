@@ -209,7 +209,6 @@ private:
   QAction* splitAction_ = nullptr; // the active pane's mode
   QAction* linkAction_ = nullptr;  // among several files: panes follow each other's field
   QActionGroup* panels_ = nullptr; // Layers, Color and Style: one open at a time
-  std::vector<QAction*> commands_; // what the palette lists: the rail's tools, X-ray and Glass
   CommandPalette* palette_ = nullptr;
   std::vector<ProbeCard*> probeCards_;
   Notice* notice_ = nullptr;
