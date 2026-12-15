@@ -1,0 +1,5 @@
+{
+  "name": "pyvista-reader",
+  "reads": [".obj", ".ply"],
+  "command": ["uv", "run", "--script", "read.py"]
+}

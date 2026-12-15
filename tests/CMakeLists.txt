@@ -56,3 +56,8 @@ set_target_properties(vv_update_tests PROPERTIES AUTOMOC ON)
 target_link_libraries(vv_update_tests PRIVATE vv_options vv_updates Qt${QT_VERSION_MAJOR}::Test)
 add_test(NAME updates COMMAND vv_update_tests)
 set_tests_properties(updates PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=${VV_TEST_QPA_PLATFORM}")
+
+find_package(Git QUIET)
+add_test(NAME extensions COMMAND "${CMAKE_COMMAND}" "-DVV=$<TARGET_FILE:vv>"
+  "-DGIT=${GIT_EXECUTABLE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/extensions.cmake")
+set_tests_properties(extensions PROPERTIES TIMEOUT 45)

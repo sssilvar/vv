@@ -127,12 +127,13 @@ public:
   ~MeshRenderer();
   void setRenderContext(vtkRenderWindow* externalWindow,
                         vtkRenderWindowInteractor* externalInteractor);
-  // A pane per group, or one for every mesh without groups, each in mode showing its
-  // first field. A pane without fields stays Single.
+  // Each pane opens on the requested field if present, otherwise its first field.
+  // A pane without fields stays Single.
   void setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
              const std::vector<MeshGroup>& groups,
              const std::vector<std::array<double, 3>>& colorsHex,
-             PaneMode mode);
+             PaneMode mode,
+             const ScalarField& initialField = {});
   // A volume's slice planes, drawn with the meshes in every tile; bounds widen what the
   // camera frames. Call after setup; does not render.
   void addImagePlanes(const std::vector<vtkSmartPointer<vtkImageSlice>>& planes,

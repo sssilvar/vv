@@ -699,6 +699,15 @@ std::vector<vtkIdType> growCells(vtkDataSet* ds, vtkIdType seed, int rings) {
 
 } // namespace
 
+bool writeMesh(vtkDataSet* mesh, const QString& format, const QString& path) {
+  const auto bytes = serializeMesh(mesh, format);
+  QSaveFile file(path);
+  return bytes && file.open(QIODevice::WriteOnly) &&
+         file.write(bytes->data(), static_cast<qint64>(bytes->size())) ==
+             static_cast<qint64>(bytes->size()) &&
+         file.commit();
+}
+
 ViewerWindow::ViewerWindow(MeshLoadResult loadResult, const ViewerOptions& options, QWidget* parent)
     : ViewerWindow(std::move(loadResult),
                    options,
@@ -726,10 +735,6 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
   }
 
   buildViewport(renderWindow);
-
-  if (options_.commonCatLut) {
-    renderer_.setSharedCatAnalysis(buildCommonCatAnalysis(rawPointers(meshes)));
-  }
 
   qApp->installEventFilter(new VtkMouseFilter(
       vtkWidget_,
@@ -782,9 +787,6 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
       this));
 
   setupPanes();
-  if (volumeScene_) {
-    renderer_.addImagePlanes(volumeScene_->planes(), volumeScene_->worldBounds());
-  }
   buildRail();
   syncLayoutMetrics();
   panesChanged();
@@ -868,7 +870,7 @@ void ViewerWindow::setupWindowTitle() {
   QString title = stdinSource ? QStringLiteral("Standard input") : file.fileName();
   if (load_.meshes.groups.size() > 1) {
     title += QStringLiteral(" + %1 more").arg(load_.meshes.groups.size() - 1);
-  } else if (!stdinSource) {
+  } else if (!stdinSource && !resultMesh_) {
     setWindowFilePath(file.absoluteFilePath());
   }
   setWindowTitle(title + QStringLiteral("[*] - vv"));
@@ -940,6 +942,7 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
   });
   // Back to the view, so Space cycles again.
   QObject::connect(fieldList_, &FieldList::closed, this, [this]() {
+    listAnchor_ = nullptr;
     vtkWidget_->setFocus();
     refreshProbe();
   });
@@ -973,8 +976,12 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
   });
 }
 
-void ViewerWindow::setupPanes() {
-  renderer_.setup(load_.meshes.meshes, load_.meshes.groups, partColors_, options_.mode);
+void ViewerWindow::setupPanes(const ScalarField& initial) {
+  if (options_.commonCatLut)
+    renderer_.setSharedCatAnalysis(buildCommonCatAnalysis(rawPointers(load_.meshes.meshes)));
+  renderer_.setup(load_.meshes.meshes, load_.meshes.groups, partColors_, options_.mode, initial);
+  if (volumeScene_)
+    renderer_.addImagePlanes(volumeScene_->planes(), volumeScene_->worldBounds());
   fillLayersPanel();
   vectorFields_ = collectFields(rawPointers(load_.meshes.meshes), 3);
 
@@ -1103,7 +1110,11 @@ void ViewerWindow::fillLayersPanel() {
   for (const MeshGroup& group : load_.meshes.groups) {
     LayerFile file;
     file.name = overlay::fromView(group.name);
-    if (!group.partIndices.empty() && group.partIndices.front() < load_.meshes.names.size()) {
+    if (resultMesh_ && !group.partIndices.empty() && group.partIndices.front() == *resultMesh_ &&
+        windowFilePath().isEmpty()) {
+      file.path = QStringLiteral("Extension result");
+    } else if (!group.partIndices.empty() &&
+               group.partIndices.front() < load_.meshes.names.size()) {
       const QString path = overlay::fromView(load_.meshes.names[group.partIndices.front()]);
       file.path = path == QStringLiteral("-") ? QStringLiteral("Standard input")
                                               : QFileInfo(path).absoluteFilePath();
@@ -1138,11 +1149,11 @@ void ViewerWindow::setupPlayback() {
   // HDF5 readers are not safe beside playback's reads on another thread, so the trace
   // reads a few frames per event-loop turn here, into a dataset of its own.
   traceFrame_ = vtkSmartPointer<vtkDataSet>::Take(mesh->NewInstance());
-  traceTimer_ = new QTimer(this);
+  traceTimer_ = new QTimer(playbackBar_);
   traceTimer_->setInterval(0);
   QObject::connect(traceTimer_, &QTimer::timeout, this, &ViewerWindow::readTrace);
 
-  playTimer_ = new QTimer(this);
+  playTimer_ = new QTimer(playbackBar_);
 
   // Playback is clock-driven, not tick-driven: each timeout jumps to the frame the
   // elapsed time calls for. If decoding or rendering cannot keep up (high speeds,
@@ -1181,7 +1192,7 @@ void ViewerWindow::setupPlayback() {
   // The arrows step a frame like the bar's buttons; a text field with the focus keeps them.
   for (const auto key : {Qt::Key_Left, Qt::Key_Right}) {
     const int delta = key == Qt::Key_Left ? -1 : 1;
-    auto* action = new QAction(this);
+    auto* action = new QAction(playbackBar_);
     action->setShortcut(QKeySequence(key));
     addAction(action);
     QObject::connect(action, &QAction::triggered, this, [this, delta]() {
@@ -1373,6 +1384,8 @@ void ViewerWindow::setupAnnotation() {
     picker_->AddPickList(renderer_.context.actors.front());
   }
 
+  if (annotationBar_)
+    return;
   annotationBar_ = new AnnotationBar(vtkWidget_);
   annotationBar_->setBrushRings(brushRings_);
   QObject::connect(annotationBar_, &AnnotationBar::toolChosen, this, [this](AnnotationTool tool) {
@@ -1386,10 +1399,10 @@ void ViewerWindow::setupAnnotation() {
   });
   QObject::connect(annotationBar_, &AnnotationBar::undoRequested, this, [this]() { undoStroke(); });
   QObject::connect(annotationBar_, &AnnotationBar::saveRequested, this, [this]() {
-    saveAnnotations(SaveMode::InPlace);
+    saveMesh(SaveMode::InPlace);
   });
   QObject::connect(annotationBar_, &AnnotationBar::saveAsRequested, this, [this]() {
-    saveAnnotations(SaveMode::NewFile);
+    saveMesh(SaveMode::NewFile);
   });
   QObject::connect(annotationBar_, &AnnotationBar::leaveRequested, this, [this]() {
     annotateAction_->setChecked(false);
@@ -1431,7 +1444,7 @@ void ViewerWindow::setAnnotating(bool on) {
     return;
   }
   if (on) {
-    if (!annotationBar_) {
+    if (!picker_) {
       setupAnnotation();
     }
     bindLabelArray();
@@ -1710,11 +1723,11 @@ void ViewerWindow::undoStroke() {
 }
 
 QString ViewerWindow::inPlacePath() const {
-  if (load_.meshes.groups.size() != 1 || load_.meshes.groups.front().partIndices.size() != 1 ||
-      load_.meshes.names.empty()) {
+  if ((load_.usedReader && !resultMesh_) || windowFilePath().isEmpty() ||
+      load_.meshes.groups.size() != 1 || load_.meshes.groups.front().partIndices.size() != 1) {
     return {};
   }
-  const QFileInfo file(overlay::fromView(load_.meshes.names.front()));
+  const QFileInfo file(windowFilePath());
   const QString suffix = file.suffix().toLower();
   vtkDataSet* mesh = renderer_.getPrimaryMesh();
   const bool writable =
@@ -1724,15 +1737,111 @@ QString ViewerWindow::inPlacePath() const {
   return writable && file.isFile() ? file.absoluteFilePath() : QString();
 }
 
-bool ViewerWindow::saveAnnotations(SaveMode mode) {
+vtkDataSet* ViewerWindow::activeMesh() const {
+  const auto& meshes = renderer_.panes()[activePane_].meshes;
+  return meshes.size() == 1 ? load_.meshes.meshes[meshes.front()].GetPointer() : nullptr;
+}
+
+vtkSmartPointer<vtkDataSet> ViewerWindow::extensionInput() {
+  auto* mesh = activeMesh();
+  if (!mesh || !playbackBar_ || mesh != load_.meshes.meshes[load_.temporalMesh])
+    return mesh;
+
+  // Playback only streams visible fields. Read the whole frame without changing the view.
+  playOrPause(false);
+  std::vector<std::string> names;
+  for (size_t field : temporalFields_)
+    names.push_back(renderer_.fields()[field].field.name);
+  for (const auto& field : vectorFields_)
+    names.push_back(field.name);
+  auto frame = vtkSmartPointer<vtkDataSet>::Take(mesh->NewInstance());
+  frame->CopyStructure(mesh);
+  temporal_->setActiveArrays(names);
+  const bool ok = temporal_->readStepInto(currentPlaybackStep_, frame);
+  temporal_->setActiveArrays(streamed_);
+  return ok ? frame : nullptr;
+}
+
+void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const QString& name) {
+  const size_t index = renderer_.panes()[activePane_].meshes.front();
+  if (resultMesh_ && *resultMesh_ != index && isWindowModified() && !saveMesh(SaveMode::InPlace))
+    return;
+
+  annotateAction_->setChecked(false);
+  fieldList_->dismiss();
+  palette_->dismiss();
+  unpin();
+  hideProbe();
+  labelArray_ = nullptr;
+  picker_ = nullptr;
+  previewActor_ = nullptr;
+  regionBorders_.reset();
+  compareFields_.clear();
+  undoStack_.clear();
+  if (annotationBar_)
+    annotationBar_->setUndoAvailable(false);
+
+  for (auto& ui : paneUi_) {
+    delete ui.label;
+    if (ui.pager && ui.pager->parentWidget() == vtkWidget_)
+      delete ui.pager;
+  }
+  paneUi_.clear();
+  qDeleteAll(legends_);
+  legends_.clear();
+
+  // A transform consumes one frame. Playback must never overwrite its result.
+  if (playbackBar_) {
+    delete playbackBar_;
+    playbackBar_ = nullptr;
+    playTimer_ = traceTimer_ = nullptr;
+    temporalFields_.clear();
+    sampledFields_.clear();
+    streamed_.clear();
+    if (index == load_.temporalMesh) {
+      temporal_.reset();
+      load_.temporal.reset();
+      annotateAction_->setEnabled(load_.meshes.groups.size() == 1);
+      annotateAction_->setToolTip(railToolTip(annotateAction_));
+      vtkWidget_->setMinimumSize(0, 0);
+    }
+  }
+
+  resultMesh_ = index;
+  auto& files = load_.meshes;
+  files.meshes[index] = mesh;
+  files.names[index] = (name + ".vtk").toStdString();
+  files.groups[activePane_].name = files.names[index];
+  files.partNames[index] = files.names[index];
+  setWindowFilePath({});
+  setupWindowTitle();
+  setWindowModified(true);
+  saveKeys_.front()->setText("Save result");
+  saveKeys_.back()->setText("Save result as…");
+  syncAnnotateKeys();
+
+  vtkSmartPointer<vtkCamera> camera = renderer_.getRenderer()->GetActiveCamera();
+  setupPanes(field);
+  renderer_.getRenderer()->GetActiveCamera()->DeepCopy(camera);
+  if (linkAction_)
+    linkAction_->setChecked(renderer_.fieldsLinked());
+  syncVectors();
+  syncLayoutMetrics();
+  panesChanged();
+  vtkWidget_->renderWindow()->Render();
+  vtkWidget_->setFocus();
+}
+
+bool ViewerWindow::saveMesh(SaveMode mode) {
   endStroke();
-  vtkDataSet* mesh = renderer_.getPrimaryMesh();
+  vtkDataSet* mesh =
+      resultMesh_ ? load_.meshes.meshes[*resultMesh_].GetPointer() : renderer_.getPrimaryMesh();
   if (!mesh) {
     return false;
   }
   auto* pd = vtkPolyData::SafeDownCast(mesh);
   auto* ug = vtkUnstructuredGrid::SafeDownCast(mesh);
-  if (!pd && !ug) {
+  if (!pd && !ug && !resultMesh_) {
     QMessageBox::warning(this,
                          QStringLiteral("Save failed"),
                          QStringLiteral("Only polydata/unstructured-grid meshes can be saved."));
@@ -1746,7 +1855,7 @@ bool ViewerWindow::saveAnnotations(SaveMode mode) {
                        QSettings::UserScope,
                        QStringLiteral("vv"),
                        QStringLiteral("vv"));
-    if (settings.value(kConfirmReplaceKey, true).toBool()) {
+    if (!resultMesh_ && settings.value(kConfirmReplaceKey, true).toBool()) {
       QMessageBox ask(
           QMessageBox::Question,
           QStringLiteral("Replace file"),
@@ -1764,6 +1873,11 @@ bool ViewerWindow::saveAnnotations(SaveMode mode) {
         settings.setValue(kConfirmReplaceKey, false);
       }
     }
+  } else if (resultMesh_) {
+    path = QFileDialog::getSaveFileName(this,
+                                        QStringLiteral("Save result"),
+                                        overlay::fromView(load_.meshes.names[*resultMesh_]),
+                                        QStringLiteral("VTK mesh (*.vtk)"));
   } else {
     const bool poly = pd != nullptr;
     QString suggested;
@@ -1776,27 +1890,26 @@ bool ViewerWindow::saveAnnotations(SaveMode mode) {
     const QString filter = poly ? QStringLiteral("VTK PolyData (*.vtp)")
                                 : QStringLiteral("VTK UnstructuredGrid (*.vtu)");
     path = QFileDialog::getSaveFileName(this, "Save annotations", suggested, filter);
-    if (path.isEmpty()) {
-      return false;
-    }
   }
+  if (path.isEmpty())
+    return false;
 
   QString format = QFileInfo(path).suffix().toLower();
   if (format != QStringLiteral("vtk") && format != QStringLiteral("vtp") &&
       format != QStringLiteral("vtu")) {
-    format = pd ? QStringLiteral("vtp") : QStringLiteral("vtu");
+    format = resultMesh_ ? QStringLiteral("vtk")
+             : pd        ? QStringLiteral("vtp")
+                         : QStringLiteral("vtu");
   }
-  // QSaveFile writes beside the target and replaces it only once everything is
-  // written, so a failed save leaves the original whole and touches no other file.
-  const std::optional<std::string> bytes = serializeMesh(mesh, format);
-  QSaveFile file(path);
-  if (!bytes || !file.open(QIODevice::WriteOnly) ||
-      file.write(bytes->data(), static_cast<qint64>(bytes->size())) !=
-          static_cast<qint64>(bytes->size()) ||
-      !file.commit()) {
+  if (!writeMesh(mesh, format, path)) {
     QMessageBox::warning(
         this, QStringLiteral("Save failed"), QStringLiteral("Could not write ") + path);
     return false;
+  }
+  if (resultMesh_) {
+    load_.meshes.names[*resultMesh_] = path.toStdString();
+    setWindowFilePath(path);
+    setupWindowTitle();
   }
   setWindowModified(false);
   notify(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
@@ -1804,6 +1917,8 @@ bool ViewerWindow::saveAnnotations(SaveMode mode) {
 }
 
 void ViewerWindow::syncAnnotateKeys() {
+  for (QAction* key : saveKeys_)
+    key->setEnabled(annotating_ || resultMesh_);
   for (QAction* key : annotateKeys_) {
     key->setEnabled(annotating_);
   }
@@ -1954,15 +2069,17 @@ void ViewerWindow::closeEvent(QCloseEvent* event) {
   endStroke();
   if (isWindowModified()) {
     QMessageBox ask(QMessageBox::Warning,
-                    QStringLiteral("Unsaved labels"),
-                    QStringLiteral("Save the labels you painted before closing?"),
+                    resultMesh_ ? "Unsaved result" : "Unsaved labels",
+                    resultMesh_ ? "Save this result before closing?"
+                                : "Save the labels you painted before closing?",
                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
                     this);
-    ask.setInformativeText(QStringLiteral("Labels you don't save are lost."));
+    if (!resultMesh_)
+      ask.setInformativeText(QStringLiteral("Labels you don't save are lost."));
     ask.setDefaultButton(QMessageBox::Save);
     const int answer = ask.exec();
-    if (answer == QMessageBox::Cancel ||
-        (answer == QMessageBox::Save && !saveAnnotations(SaveMode::InPlace))) {
+    if (answer != QMessageBox::Discard &&
+        (answer != QMessageBox::Save || !saveMesh(SaveMode::InPlace))) {
       event->ignore();
       return;
     }
@@ -2419,6 +2536,15 @@ void ViewerWindow::setSurfaceLook(const SurfaceLook& look) {
   layoutOverlays(); // the panel shows the Opacity row for X-ray, Density for Glass
 }
 
+void ViewerWindow::syncVectors() {
+  activeVectorIdx_ = -1;
+  vectorsAction_->setChecked(false);
+  vectorsAction_->setEnabled(!vectorFields_.empty());
+  vectorsAction_->setToolTip(vectorFields_.empty()
+                                 ? QStringLiteral("Vector glyphs: no 3-component arrays")
+                                 : railToolTip(vectorsAction_));
+}
+
 // 'v': cycle vector-field glyphs (each 3-component array, then off).
 void ViewerWindow::cycleVectorField() {
   if (vectorFields_.empty()) {
@@ -2558,10 +2684,9 @@ void ViewerWindow::buildRail() {
   }
   // Spell out both shortcuts because QKeySequence::SaveAs is empty on Windows.
   constexpr int save = static_cast<int>(Qt::CTRL) | Qt::Key_S;
-  annotateKeys_.push_back(
-      shortcut(QKeySequence(save), [this]() { saveAnnotations(SaveMode::InPlace); }));
-  annotateKeys_.push_back(shortcut(QKeySequence(save | static_cast<int>(Qt::SHIFT)),
-                                   [this]() { saveAnnotations(SaveMode::NewFile); }));
+  saveKeys_.push_back(shortcut(QKeySequence(save), [this]() { saveMesh(SaveMode::InPlace); }));
+  saveKeys_.push_back(shortcut(QKeySequence(save | static_cast<int>(Qt::SHIFT)),
+                               [this]() { saveMesh(SaveMode::NewFile); }));
   // T splits a pane outside annotation and steps through compare maps inside it.
   annotateKeys_.push_back(shortcut(QKeySequence(Qt::Key_T), [this]() {
     setCompareMaps((compareCount_ + 1) %
@@ -2573,10 +2698,7 @@ void ViewerWindow::buildRail() {
 
   vectorsAction_ = addTool(Lucide::Wind, QStringLiteral("Vector glyphs"), QKeySequence(Qt::Key_V));
   vectorsAction_->setCheckable(true);
-  if (vectorFields_.empty()) {
-    vectorsAction_->setEnabled(false);
-    vectorsAction_->setToolTip(QStringLiteral("Vector glyphs: no 3-component arrays"));
-  }
+  syncVectors();
   // triggered, not toggled: a click steps to the next field, and cycleVectorField
   // sets the checked state to whether glyphs are showing.
   QObject::connect(vectorsAction_, &QAction::triggered, this, [this]() { cycleVectorField(); });

@@ -42,6 +42,7 @@
 #include <string_view>
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
+#include <vtkCamera.h>
 #include <vtkCellArray.h>
 #include <vtkCellData.h>
 #include <vtkDataSetReader.h>
@@ -388,6 +389,139 @@ private slots:
     QCOMPARE(view->windowFilePath(), QFileInfo("mesh.vtp").absoluteFilePath());
   }
 
+  void readerCannotOverwriteSourceBySuffix() {
+    QTemporaryDir directory;
+    QFile source(directory.filePath("vendor.vtk"));
+    QVERIFY(source.open(QIODevice::WriteOnly) && source.write("private") == 7);
+    source.close();
+    auto load = loadMeshes({source.fileName().toStdString()},
+                           [](const std::string&, std::string&) -> std::optional<parser::Result> {
+                             return parser::Result{testMeshes(1).meshes.meshes};
+                           });
+    QVERIFY(load.ok);
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    QVERIFY(view->inPlacePath().isEmpty());
+  }
+
+  void extensionResultReusesTheView() {
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(1);
+    load.temporal = std::make_shared<TestTemporalSource>(load.meshes.meshes.front());
+    auto view = viewer(window, std::move(load), {});
+    auto* viewport = view->vtkWidget_;
+    view->renderer_.dolly(1.4);
+    // CountingWindow skips the per-frame clipping callback after a zoom.
+    view->renderer_.getRenderer()->ResetCameraClippingRange();
+    const auto distance = view->renderer_.getRenderer()->GetActiveCamera()->GetDistance();
+    QVERIFY(view->playbackBar_);
+    view->showFrame(1);
+    view->playOrPause(true);
+    const auto frame = view->extensionInput();
+    QVERIFY(frame);
+    QVERIFY(!view->playbackBar_->isPlaying());
+    auto* hidden = frame->GetPointData()->GetArray("voltage");
+    QVERIFY(hidden);
+    QCOMPARE(hidden->GetTuple1(0), 1.0);
+    QVERIFY(!view->activeMesh()->GetPointData()->HasArray("voltage"));
+    view->openFieldList(0);
+    view->fieldList_->dismiss();
+    QVERIFY(!view->listAnchor_);
+
+    auto result = testMeshes(1);
+    view->applyResult(result.meshes.meshes.front(), {"voltage"}, "segment");
+    QVERIFY(!view->playbackBar_);
+    QCOMPARE(view->activeMesh(), result.meshes.meshes.front().GetPointer());
+    QCOMPARE(view->renderer_.getRenderer()->GetActiveCamera()->GetDistance(), distance);
+    QCOMPARE(view->vtkWidget_, viewport);
+    QCOMPARE(legendsOf(*view, "voltage").size(), size_t(1));
+    view->annotateAction_->setChecked(true);
+    paint(*view);
+    view->endStroke();
+    QVERIFY(!view->undoStack_.empty());
+
+    auto next = testMeshes(1);
+    view->applyResult(next.meshes.meshes.front(), {}, "normals");
+    QVERIFY(!view->annotating_ && view->undoStack_.empty());
+    view->annotateAction_->setChecked(true);
+    paint(*view);
+    view->endStroke();
+    QVERIFY(!view->undoStack_.empty());
+    QCOMPARE(view->activeMesh(), next.meshes.meshes.front().GetPointer());
+  }
+
+  void extensionResultSavesOnClose() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile existing(directory.filePath("normals.vtk"));
+    QVERIFY(existing.open(QIODevice::WriteOnly) && existing.write("keep") == 4);
+    existing.close();
+
+    auto load = testMeshes(1);
+    load.usedReader = true;
+    load.meshes.names.front() = existing.fileName().toStdString();
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    auto result = testMeshes(1);
+    view->applyResult(result.meshes.meshes.front(), {"voltage"}, "test");
+    QCOMPARE(view->renderer_.panes().front().first, 1);
+    QVERIFY(view->isWindowModified());
+    QVERIFY(view->windowFilePath().isEmpty());
+    QVERIFY(view->inPlacePath().isEmpty());
+
+    QMessageBox::StandardButton choice = QMessageBox::Cancel;
+    QString destination;
+    int prompts = 0;
+    int dialogs = 0;
+    QTimer respond;
+    connect(&respond, &QTimer::timeout, &respond, [&]() {
+      auto* modal = QApplication::activeModalWidget();
+      if (auto* box = qobject_cast<QMessageBox*>(modal)) {
+        ++prompts;
+        if (auto* button = box->button(choice))
+          button->click();
+        else
+          box->reject();
+      } else if (auto* dialog = qobject_cast<QFileDialog*>(modal)) {
+        ++dialogs;
+        if (!destination.isEmpty()) {
+          dialog->setFocus(); // A focused filename editor ignores selectFile.
+          dialog->selectFile(destination);
+        }
+        if (destination.isEmpty() || dialog->selectedFiles().value(0) != destination)
+          dialog->reject();
+        else
+          QMetaObject::invokeMethod(dialog, "accept");
+      }
+    });
+    respond.start(10);
+    QVERIFY(!view->close());
+    QCOMPARE(prompts, 1);
+    QCOMPARE(dialogs, 0);
+    choice = QMessageBox::Save;
+    QVERIFY(!view->close());
+    QCOMPARE(dialogs, 1);
+    QVERIFY(view->isWindowModified());
+    QVERIFY(view->windowFilePath().isEmpty());
+
+    view->annotateAction_->setChecked(true);
+    paint(*view);
+    destination = directory.filePath("saved.vtk");
+    QVERIFY(view->close());
+    QCOMPARE(prompts, 3);
+    QCOMPARE(dialogs, 2);
+    QVERIFY(!view->isWindowModified());
+    QCOMPARE(view->inPlacePath(), destination);
+    QCOMPARE(view->windowTitle(), QStringLiteral("saved.vtk[*] - vv"));
+    QVERIFY(existing.open(QIODevice::ReadOnly));
+    QCOMPARE(existing.readAll(), QByteArray("keep"));
+    const auto saved = loadMeshes({destination.toStdString()});
+    QVERIFY(saved.ok);
+    auto* field = saved.meshes.meshes.front()->GetCellData()->GetArray("label");
+    QVERIFY(field);
+    QCOMPARE(field->GetRange()[1], 1.0);
+  }
+
   void annotationCloseDuringStroke() {
     vtkNew<CountingWindow> window;
     ViewerOptions options;
@@ -422,6 +556,15 @@ private slots:
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
+    const QString snapshot = directory.filePath("snapshot.vtk");
+    QVERIFY(writeMesh(view->activeMesh(), "vtk", snapshot));
+    QVERIFY(view->isWindowModified());
+    const auto exported = loadMeshes({snapshot.toStdString()});
+    QVERIFY(exported.ok);
+    auto* field = exported.meshes.meshes.front()->GetCellData()->GetArray("label");
+    QVERIFY(field);
+    QCOMPARE(field->GetRange()[1], 1.0);
+
     const QString path = directory.filePath("labels.vtp");
     QTimer::singleShot(0, view.get(), [path]() {
       if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
@@ -434,7 +577,7 @@ private slots:
         dialog->reject();
       }
     });
-    QVERIFY(view->saveAnnotations(ViewerWindow::SaveMode::NewFile));
+    QVERIFY(view->saveMesh(ViewerWindow::SaveMode::NewFile));
     QVERIFY(!view->isWindowModified());
     vtkNew<vtkXMLPolyDataReader> saved;
     saved->SetFileName(path.toUtf8().constData());
@@ -513,12 +656,11 @@ private slots:
 
     paint(*view);
     QTimer::singleShot(0, view.get(), replace);
-    QVERIFY2(view->saveAnnotations(ViewerWindow::SaveMode::InPlace),
-             qPrintable(warnings.join('\n')));
+    QVERIFY2(view->saveMesh(ViewerWindow::SaveMode::InPlace), qPrintable(warnings.join('\n')));
     view->undoStroke();
-    QVERIFY(view->saveAnnotations(ViewerWindow::SaveMode::InPlace));
+    QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
     paint(*view);
-    QVERIFY(view->saveAnnotations(ViewerWindow::SaveMode::InPlace));
+    QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
 
     QCOMPARE(prompts, 1);
     QVERIFY(!view->isWindowModified());
@@ -638,7 +780,7 @@ private slots:
 
     paint(*view);
     view->endStroke();
-    const bool saved = view->saveAnnotations(ViewerWindow::SaveMode::InPlace);
+    const bool saved = view->saveMesh(ViewerWindow::SaveMode::InPlace);
 
     QFile::setPermissions(directory.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     QSettings(QSettings::defaultFormat(), QSettings::UserScope, "vv", "vv")

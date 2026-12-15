@@ -15,6 +15,7 @@ Run `vv <meshfile> [<meshfile2> ...]`. At least one file is required. Shell glob
 | Mesh JSON                 | Recognized by content; mesh objects contain `vertices` and `indices`, directly, in an array, or under `surface`/`surfaces`.                 |
 | EnSite DIF XML            | Recognized by `xml` and `DIF` in the header; reads volumes and vertex maps.                                                                 |
 | CARTO mesh                | Recognized by `#TriangulatedMeshVersion2.0` in the header.                                                                                  |
+| [Reader extensions](extensions.md#add-a-reader) | Open otherwise unrecognized files by suffix. The optional PyVista reader supports OBJ and PLY. |
 | FreeSurfer surface        | Requires `.pial`, `.surf` or `.white`; reads binary triangular surfaces.                                                                    |
 | LS-DYNA keyword mesh      | Recognized by `*KEYWORD` in the header; reads tetrahedral mesh parts and follows `*INCLUDE` files.                                          |
 | STL (`.stl`)              | Requires the extension, case-insensitively; reads ASCII and binary surfaces.                                                                |
@@ -37,6 +38,10 @@ Stdin is copied to a temporary file before loading. Only content-recognized form
 | `-r`, `--range min,max`  | Set the initial color range for every continuous field; bounds must be finite and `min < max`, e.g. `--range -80,40`. |
 | `-v`, `--version`        | Print the version and build date, then exit.                                                                          |
 | `-h`, `--help`           | Print the command-line reference, then exit.                                                                          |
+
+## Extensions
+
+Use `vv extension install` with a directory or Git URL. Readers open matching files automatically. Run transforms from the command palette and confirm the result to see it in the current window, or use `vv extension run NAME INPUT OUTPUT.vtk` to write it directly. See [mesh extensions](extensions.md) for examples and the executable interface. To open a mesh named `extension`, pass `./extension`.
 
 ## Updates
 
@@ -141,8 +146,9 @@ Open Annotate to paint a per-cell integer `label` array, or start with `vv -a me
 - Swatches show the values they write, or their keys 1 to 9 when a value is too long. Keys 1 to 9 select a swatch by position. The brush paints the hovered cell and the chosen number of neighboring rings along the surface, without jumping to nearby disconnected sheets. A preview shows the affected cells.
 - **Compare** shows up to three of the file's other fields in a column of maps right of the painted view, which keeps the left half; **T** steps through none to three. Click a map's field name to choose another field; picking one another map shows swaps the two. The maps share the camera and draw a white line over their colors wherever the painted label changes, so their values stay readable inside the regions: along the edges between cells, or halfway between the points of a point field, where the painted view's colors blend. Strokes land only in the painted view, and the brush preview shows in the maps too; a drag over a map turns the camera.
 - **Undo** reverts up to 50 strokes.
-- **Save** (Ctrl+S) replaces the opened file with the labeled mesh, after a confirmation whose **Don't ask again** box turns it off. It applies to a single-mesh `.vtk`, `.vtp` or `.vtu` file; otherwise it asks for a file like Save as.
-- **Save as…** (Ctrl+Shift+S) writes the labeled mesh to `.vtp` for PolyData or `.vtu` for an unstructured grid. VTK XML `.vtu` output is not currently supported as input by vv.
+- **Save** (Ctrl+S) replaces an opened single-mesh `.vtk`, `.vtp` or `.vtu` file after confirmation. Select **Don't ask again** to skip future confirmations. Other inputs, including files opened by reader extensions, prompt for a destination.
+- **Save as…** (Ctrl+Shift+S) writes the labeled mesh to `.vtp` for PolyData or `.vtu` for an unstructured grid. vv cannot reopen VTK XML `.vtu` files yet.
+- For a transform result, **Save** and **Save as…** default to legacy `.vtk` and include any labels you paint. After saving, **Save** writes to the chosen file.
 - Closing the annotation bar restores the scalar field and retains labels for another editing session in the same window. Closing vv with unsaved labels asks whether to save (as Save does), discard or cancel.
 
 Annotation requires a single file and is unavailable for a time series, whose frames replace mesh arrays. Entering it puts the pane in single view. For a multipart file, only its first part receives labels. During annotation, digits select labels, Color is unavailable and field cycling keeps labels visible. Probe reads labels while Rotate is selected. The bottom strip shows annotation keys.
@@ -197,4 +203,4 @@ Letter keys below do not require Shift. Shortcuts apply to the viewer; focused e
 | Up / Down, Return                 | Navigate and select in a field list or command palette.                                                           |
 | Escape                            | Dismiss search; otherwise close the open panel, release the probe pin, then leave annotation, one step per press. |
 | M                                 | Label outlines or filled masks in the slice views.                                                                |
-| Q                                 | Close vv, with an unsaved-label prompt when needed.                                                               |
+| Q                                 | Close vv and decide whether to save unsaved labels or extension results.                                          |

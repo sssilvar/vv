@@ -47,5 +47,14 @@ launch:
   System::Call 'kernel32::SetEnvironmentVariableW(w "VV_PORTABLE", w "$EXEPATH")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "VV_PORTABLE_BINARY", w "$INSTDIR\vv.exe")'
   ${GetParameters} $0
+  ; A script can run an extension immediately after installing it. Only wait
+  ; for these commands so the launcher stays replaceable during updates.
+  StrCpy $2 $0 10
+  StrCmp $2 "extension " 0 startViewer
+  ExecWait '"$INSTDIR\vv.exe" $0' $2
+  SetErrorLevel $2
+  Goto done
+startViewer:
   Exec '"$INSTDIR\vv.exe" $0'
+done:
 SectionEnd
