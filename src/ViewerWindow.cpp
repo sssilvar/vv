@@ -835,7 +835,6 @@ QWidget* ViewerWindow::buildSliceViews(QWidget* parent) {
     fill->setCheckable(true);
     fill->setShortcut(QKeySequence(Qt::Key_M));
     addAction(fill);
-    commands_.push_back(fill);
     connect(fill, &QAction::toggled, this, [this](bool filled) {
       volumeScene_->setOutline(!filled);
       refreshSliceViews();
@@ -1178,15 +1177,12 @@ void ViewerWindow::setupPlayback() {
   });
 
   // The arrows step a frame like the bar's buttons; a text field with the focus keeps them.
-  struct FrameKey {
-    Qt::Key key;
-    int delta;
-  };
-  for (const FrameKey frameKey : {FrameKey{Qt::Key_Left, -1}, FrameKey{Qt::Key_Right, 1}}) {
+  for (const auto key : {Qt::Key_Left, Qt::Key_Right}) {
+    const int delta = key == Qt::Key_Left ? -1 : 1;
     auto* action = new QAction(this);
-    action->setShortcut(QKeySequence(frameKey.key));
+    action->setShortcut(QKeySequence(key));
     addAction(action);
-    QObject::connect(action, &QAction::triggered, this, [this, delta = frameKey.delta]() {
+    QObject::connect(action, &QAction::triggered, this, [this, delta]() {
       const int step = std::clamp(currentPlaybackStep_ + delta, 0, temporal_->steps() - 1);
       if (step != currentPlaybackStep_) {
         showFrame(step);
@@ -1302,7 +1298,8 @@ void ViewerWindow::bindLabelArray() {
     // land as 0. Past 2^53 doubles no longer step by one, so nothing is filled in.
     const auto storable = [array = labelArray_](double v) {
       if (array->GetDataType() == VTK_FLOAT) {
-        return static_cast<double>(static_cast<float>(v)) == v;
+        const float stored = static_cast<float>(v);
+        return static_cast<double>(stored) == v;
       }
       return v >= array->GetDataTypeMin() && v <= array->GetDataTypeMax();
     };
@@ -2303,7 +2300,11 @@ std::vector<PaletteItem> ViewerWindow::paletteItems() {
            }});
     }
   }
-  for (QAction* action : commands_) {
+  // Named window actions are commands. Shortcut-only actions have no text.
+  const auto commands = actions();
+  for (QAction* action : commands) {
+    if (action->text().isEmpty())
+      continue;
     SearchItem row;
     row.text = action->text();
     row.shortcut = action->shortcut().toString(QKeySequence::NativeText);
@@ -2445,7 +2446,7 @@ void ViewerWindow::buildRail() {
     action->setShortcut(key);
     action->setToolTip(railToolTip(action));
     rail_->addTool(action);
-    commands_.push_back(action);
+    addAction(action);
     return action;
   };
 
@@ -2486,28 +2487,20 @@ void ViewerWindow::buildRail() {
   // S and W replace VTK's own surface and wireframe keys, which vv's camera style drops.
   // X and G toggle their style from anywhere, back to the last opaque one, which for
   // S and W is the style they set.
-  struct StyleKey {
-    Lucide icon;
-    const char* name;
-    Qt::Key key;
-    SurfaceStyle style;
-  };
-  for (const StyleKey styleKey :
-       {StyleKey{Lucide::Box, "Solid", Qt::Key_S, SurfaceStyle::Solid},
-        StyleKey{Lucide::Globe, "Wireframe", Qt::Key_W, SurfaceStyle::Wireframe},
-        StyleKey{Lucide::ScanEye, "X-ray", Qt::Key_X, SurfaceStyle::XRay},
-        StyleKey{Lucide::Gem, "Glass", Qt::Key_G, SurfaceStyle::Glass}}) {
-    auto* action = new QAction(
-        lucideIcon(styleKey.icon, kRailIconSize), QString::fromUtf8(styleKey.name), this);
-    action->setShortcut(QKeySequence(styleKey.key));
+  const auto addStyle = [this](Lucide icon, const char* name, Qt::Key key, SurfaceStyle style) {
+    auto* action = new QAction(lucideIcon(icon, kRailIconSize), QString::fromUtf8(name), this);
+    action->setShortcut(QKeySequence(key));
     addAction(action);
-    commands_.push_back(action);
-    QObject::connect(action, &QAction::triggered, this, [this, style = styleKey.style]() {
+    QObject::connect(action, &QAction::triggered, this, [this, style]() {
       SurfaceLook look = renderer_.getSurfaceLook();
       look.style = look.style == style ? styleBeforeSeeThrough_ : style;
       setSurfaceLook(look);
     });
-  }
+  };
+  addStyle(Lucide::Box, "Solid", Qt::Key_S, SurfaceStyle::Solid);
+  addStyle(Lucide::Globe, "Wireframe", Qt::Key_W, SurfaceStyle::Wireframe);
+  addStyle(Lucide::ScanEye, "X-ray", Qt::Key_X, SurfaceStyle::XRay);
+  addStyle(Lucide::Gem, "Glass", Qt::Key_G, SurfaceStyle::Glass);
 
   // A mode beside the panels, not one of them: it stays on while a panel opens.
   probeAction_ = addTool(Lucide::Crosshair, QStringLiteral("Probe"), QKeySequence(Qt::Key_P));
@@ -2544,62 +2537,36 @@ void ViewerWindow::buildRail() {
   }
   QObject::connect(
       annotateAction_, &QAction::toggled, this, [this](bool on) { setAnnotating(on); });
+  const auto shortcut = [this](const QKeySequence& key, auto handler) {
+    auto* action = new QAction(this);
+    action->setShortcut(key);
+    addAction(action);
+    QObject::connect(action, &QAction::triggered, this, handler);
+    return action;
+  };
   for (int label = 1; label <= kNumLabels; ++label) {
-    auto* action = new QAction(this);
-    action->setShortcut(QKeySequence(Qt::Key_0 + label));
-    addAction(action);
-    QObject::connect(action, &QAction::triggered, this, [this, label]() { pickLabel(label); });
-    annotateKeys_.push_back(action);
+    annotateKeys_.push_back(
+        shortcut(QKeySequence(Qt::Key_0 + label), [this, label]() { pickLabel(label); }));
   }
-  struct BrushKey {
-    Qt::Key key;
-    int step;
-  };
   // '=' and '_' so the brush keys need no Shift.
-  for (const BrushKey brushKey : {BrushKey{Qt::Key_Plus, 1},
-                                  BrushKey{Qt::Key_Equal, 1},
-                                  BrushKey{Qt::Key_Minus, -1},
-                                  BrushKey{Qt::Key_Underscore, -1}}) {
-    auto* action = new QAction(this);
-    action->setShortcut(QKeySequence(brushKey.key));
-    addAction(action);
-    QObject::connect(action, &QAction::triggered, this, [this, step = brushKey.step]() {
-      setBrushRings(brushRings_ + step);
-    });
-    annotateKeys_.push_back(action);
+  for (const auto key : {Qt::Key_Plus, Qt::Key_Equal, Qt::Key_Minus, Qt::Key_Underscore}) {
+    const int step = key == Qt::Key_Plus || key == Qt::Key_Equal ? 1 : -1;
+    annotateKeys_.push_back(
+        shortcut(QKeySequence(key), [this, step]() { setBrushRings(brushRings_ + step); }));
   }
-  struct SaveKey {
-    int keys;
-    SaveMode mode;
-  };
-  // Spelled out: QKeySequence::SaveAs is empty on Windows.
-  for (const SaveKey saveKey :
-       {SaveKey{static_cast<int>(Qt::CTRL) | Qt::Key_S, SaveMode::InPlace},
-        SaveKey{static_cast<int>(Qt::CTRL) | static_cast<int>(Qt::SHIFT) | Qt::Key_S,
-                SaveMode::NewFile}}) {
-    auto* action = new QAction(this);
-    action->setShortcut(QKeySequence(saveKey.keys));
-    addAction(action);
-    QObject::connect(action, &QAction::triggered, this, [this, mode = saveKey.mode]() {
-      saveAnnotations(mode);
-    });
-    annotateKeys_.push_back(action);
-  }
-  // T splits a pane, which annotation does not; there it steps through the compare maps.
-  auto* compare = new QAction(this);
-  compare->setShortcut(QKeySequence(Qt::Key_T));
-  addAction(compare);
-  QObject::connect(compare, &QAction::triggered, this, [this]() {
+  // Spell out both shortcuts because QKeySequence::SaveAs is empty on Windows.
+  constexpr int save = static_cast<int>(Qt::CTRL) | Qt::Key_S;
+  annotateKeys_.push_back(
+      shortcut(QKeySequence(save), [this]() { saveAnnotations(SaveMode::InPlace); }));
+  annotateKeys_.push_back(shortcut(QKeySequence(save | static_cast<int>(Qt::SHIFT)),
+                                   [this]() { saveAnnotations(SaveMode::NewFile); }));
+  // T splits a pane outside annotation and steps through compare maps inside it.
+  annotateKeys_.push_back(shortcut(QKeySequence(Qt::Key_T), [this]() {
     setCompareMaps((compareCount_ + 1) %
                    (std::min(kMaxReferences, compareCandidates().size()) + 1));
     panesChanged();
-  });
-  annotateKeys_.push_back(compare);
-  auto* undo = new QAction(this);
-  undo->setShortcut(QKeySequence(QKeySequence::Undo));
-  addAction(undo);
-  QObject::connect(undo, &QAction::triggered, this, [this]() { undoStroke(); });
-  annotateKeys_.push_back(undo);
+  }));
+  annotateKeys_.push_back(shortcut(QKeySequence(QKeySequence::Undo), [this]() { undoStroke(); }));
   syncAnnotateKeys();
 
   vectorsAction_ = addTool(Lucide::Wind, QStringLiteral("Vector glyphs"), QKeySequence(Qt::Key_V));
@@ -2635,7 +2602,6 @@ void ViewerWindow::buildRail() {
   splitAction_->setCheckable(true);
   splitAction_->setShortcut(QKeySequence(Qt::Key_T));
   addAction(splitAction_);
-  commands_.push_back(splitAction_);
   QObject::connect(splitAction_, &QAction::triggered, this, [this](bool split) {
     setPaneSplit(activePane_, split);
   });
@@ -2643,7 +2609,7 @@ void ViewerWindow::buildRail() {
     linkAction_ = new QAction(QStringLiteral("Link fields across files"), this);
     linkAction_->setCheckable(true);
     linkAction_->setChecked(renderer_.fieldsLinked());
-    commands_.push_back(linkAction_);
+    addAction(linkAction_);
     QObject::connect(linkAction_, &QAction::toggled, this, [this](bool linked) {
       renderer_.setFieldsLinked(linked);
     });
@@ -2651,7 +2617,7 @@ void ViewerWindow::buildRail() {
 
   // Qt reads Ctrl as Cmd on macOS. A search field takes neither, so it opens the palette
   // while one has the focus, and closes it from its own.
-  auto* palette = new QAction(QStringLiteral("Command palette"), this);
+  auto* palette = new QAction(this);
   palette->setShortcut(QKeySequence(static_cast<int>(Qt::CTRL) | Qt::Key_K));
   addAction(palette);
   QObject::connect(palette, &QAction::triggered, this, [this]() { togglePalette(); });
