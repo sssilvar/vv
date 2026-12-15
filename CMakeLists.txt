@@ -244,9 +244,13 @@ set_target_properties(vv_updates PROPERTIES AUTOMOC ON)
 target_include_directories(vv_updates PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(vv_updates PRIVATE vv_options vv_ui PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
 
-add_executable(vv src/main_qt.cpp src/Extensions.cpp src/include/Extensions.h)
+add_library(vv_extensions STATIC
+  src/ExtensionMenu.cpp src/Extensions.cpp src/include/ExtensionMenu.h src/include/Extensions.h)
+target_link_libraries(vv_extensions PRIVATE vv_options PUBLIC vv_viewer)
+
+add_executable(vv src/main_qt.cpp)
 set_target_properties(vv PROPERTIES AUTOMOC ON)
-target_link_libraries(vv PRIVATE vv_options vv_viewer vv_updates cxxopts::cxxopts)
+target_link_libraries(vv PRIVATE vv_options vv_extensions vv_updates cxxopts::cxxopts)
 
 if(WIN32)
   set(VV_ICON_RC "${GENERATED_ASSETS_DIR}/vv_icon.rc")
@@ -293,7 +297,7 @@ target_link_libraries(vv_viewer PUBLIC
 # Object factories (OpenGL rendering, HDF readers) register per translation
 # unit, so every target that compiles VTK code needs the autoinit definitions.
 vtk_module_autoinit(
-  TARGETS vv vv_mesh vv_viewer
+  TARGETS vv vv_mesh vv_viewer vv_extensions
   MODULES ${VTK_LIBRARIES}
 )
 

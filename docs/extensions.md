@@ -2,13 +2,19 @@
 
 A **transform** runs on a mesh already open in vv. A **reader** opens a file that vv does not recognize. Both are external programs. Install only extensions you trust. They run with your file and network permissions, and a reader can start automatically when you open a matching file.
 
-## Install
+## Install and remove
+
+Open the command palette with **Ctrl+K** (**Cmd+K** on macOS) and choose **Manage extensions…**. Browse to the extension folder or paste a Git URL. If the manifest is inside a repository subdirectory, enter its relative path. Select **Install**. You can close the dialog while the installation runs and reopen it to check progress.
+
+To uninstall, choose an installed name, select **Remove…** and confirm. This deletes the installed copy, including any files added to it. The original source folder and open mesh stay intact. Changes appear in the command palette immediately. Readers apply the next time you open a matching file.
+
+### From the terminal
 
 Pass the directory containing `vv-extension.json`, or run `vv extension install` inside it. vv copies the current files, including uncommitted and ignored files. Use a dedicated extension folder. Git metadata is skipped and symbolic links and special files are rejected. The installed copy works independently of the source directory.
 
 For a Git URL, use `vv extension install REPOSITORY [SUBDIRECTORY]`. vv uses Git on your PATH to clone the default branch over HTTPS or SSH and install the selected directory. Neither installation method runs the extension.
 
-Run `vv extension list` to see installed names and directories. Remove the listed directory to uninstall, then reinstall to update. Set `VV_EXTENSION_DIR` to choose a different installation directory.
+Run `vv extension list` to see installed names and directories. Use `vv extension remove NAME` to uninstall. To update an extension, remove it and install the new version. Set `VV_EXTENSION_DIR` to choose a different installation directory.
 
 ## Run a transform
 

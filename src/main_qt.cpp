@@ -70,7 +70,7 @@ Args parseArgs(int argc, char* argv[]) {
   std::string range;
   cxxopts::Options options("vv", "A Qt-based mesh viewer");
   options.positional_help(
-      "<meshfile> [<meshfile2> ...] | update | extension <build|install|list|run>");
+      "<meshfile> [<meshfile2> ...] | update | extension <build|install|list|remove|run>");
   options.add_options()(
       "s,split",
       "Open every file split into a tile per scalar instead of one scalar at a time",

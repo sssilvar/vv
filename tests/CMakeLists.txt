@@ -38,7 +38,7 @@ endif()
 
 add_executable(vv_viewer_tests ViewerTests.cpp)
 set_target_properties(vv_viewer_tests PROPERTIES AUTOMOC ON)
-target_link_libraries(vv_viewer_tests PRIVATE vv_options vv_viewer Qt${QT_VERSION_MAJOR}::Test)
+target_link_libraries(vv_viewer_tests PRIVATE vv_options vv_extensions Qt${QT_VERSION_MAJOR}::Test)
 vtk_module_autoinit(TARGETS vv_viewer_tests MODULES ${VTK_LIBRARIES})
 add_test(NAME viewer COMMAND vv_viewer_tests)
 set_tests_properties(viewer PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=${VV_TEST_QPA_PLATFORM}")

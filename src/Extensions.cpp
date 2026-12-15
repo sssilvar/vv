@@ -1,5 +1,6 @@
 #include "Extensions.h"
 
+#include "ExtensionMenu.h"
 #include "ViewerWindow.h"
 
 #include <QAction>
@@ -36,6 +37,7 @@ constexpr auto kUsage =
     "       vv extension install REPOSITORY [SUBDIRECTORY]\n"
     "       vv extension build [claude|codex|pi]\n"
     "       vv extension list\n"
+    "       vv extension remove NAME\n"
     "       vv extension run [--overwrite-scalar] NAME|./DIRECTORY INPUT OUTPUT.vtk\n"
     "       By default, duplicate scalar names get a suffix such as -2.";
 
@@ -160,6 +162,10 @@ QString install(const QString& repository, const QString& subdir) {
     return stage.errorString();
   QString base = QDir(repository).canonicalPath();
   if (base.isEmpty()) {
+    // Git accepts local paths too. Keep a misspelled directory out of git clone.
+    const QRegularExpression remote(R"(\A[^/\s:]{2,}:.+)");
+    if (!remote.match(repository).hasMatch())
+      return "No such extension directory: " + repository;
     base = stage.filePath("repo");
     if (const auto error = cloneRepository(repository, base); !error.isEmpty())
       return error;
@@ -311,6 +317,62 @@ struct Run : QObject {
   QProcess process;
 };
 
+void runTransform(ViewerWindow& window, const Extension& extension, QActionGroup* commands) {
+  commands->setEnabled(false);
+  auto* progress = new QProgressDialog("Running " + extension.name + "…", "Cancel", 0, 0, &window);
+  auto* run = new Run(extension);
+  run->setParent(progress);
+  const auto done = [&window, commands, progress](const QString& error) {
+    commands->setEnabled(true);
+    progress->hide();
+    progress->deleteLater();
+    if (!error.isEmpty())
+      QMessageBox::warning(&window, "Extension", error.toHtmlEscaped().replace("\n", "<br>"));
+  };
+  QObject::connect(progress, &QProgressDialog::canceled, &run->process, &QProcess::kill);
+  QObject::connect(
+      &run->process, &QProcess::errorOccurred, progress, [run, done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+          done(run->process.errorString());
+      });
+  if (!run->work.isValid())
+    return done(run->work.errorString());
+  const auto input = run->work.filePath("input.vtk");
+  vtkSmartPointer<vtkDataSet> source = window.activeMesh();
+  if (!source)
+    return done("Select a pane with a single mesh to run an extension.");
+  auto mesh = window.extensionInput();
+  if (!mesh)
+    return done("Could not read the current frame.");
+  if (!writeMesh(mesh, "vtk", input))
+    return done("Could not export the active mesh.");
+  run->chooseScalar(mesh);
+  const auto changed = [&window, source, revision = source->GetMTime()] {
+    return window.activeMesh() != source || source->GetMTime() != revision;
+  };
+  QObject::connect(&run->process,
+                   qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                   progress,
+                   [&window, run, progress, done, changed]() {
+                     if (progress->wasCanceled())
+                       return done({});
+                     vtkSmartPointer<vtkDataSet> result;
+                     if (const auto error = run->finish(&result); !error.isEmpty())
+                       return done(error);
+                     progress->reset();
+                     if (!changed() && !run->confirmResult(window, result))
+                       return done({});
+                     if (changed())
+                       return done("The active mesh changed. Run the extension again.");
+                     window.applyResult(result, run->scalar, run->extension.name);
+                     done({});
+                   });
+  if (const auto error = run->start(input); !error.isEmpty())
+    return done(error);
+  QTimer::singleShot(kRunTimeoutMs, &run->process, &QProcess::kill);
+  progress->setValue(0);
+}
+
 int buildExtension(QString agent) {
   QStringList available;
   for (const auto& name : {"claude", "codex", "pi"}) {
@@ -373,6 +435,22 @@ QString command(const QStringList& args) {
     for (const auto& extension : installed())
       std::cout << extension.name.toStdString() << '\t' << extension.directory.toStdString()
                 << '\n';
+    return {};
+  }
+  if (args.value(0) == "remove" && args.size() == 2) {
+    const auto name = args.at(1);
+    if (!installedExtensionNames().contains(name))
+      return "Unknown extension: " + name;
+    // Remove the whole entry from discovery before deleting any of its files.
+    const auto root = extensionDir();
+    QTemporaryDir trash(root.filePath(".remove-XXXXXX"));
+    if (!trash.isValid())
+      return trash.errorString();
+    if (!QDir().rename(root.filePath(name), trash.filePath(name)))
+      return "Cannot remove " + name;
+    if (!trash.remove())
+      return "Removed " + name + " but could not clean up " + trash.path();
+    std::cout << "Removed " << name.toStdString() << '\n';
     return {};
   }
   const bool overwrite = args.value(1) == "--overwrite-scalar";
@@ -469,72 +547,30 @@ int runExtensionCommand(int argc, char* argv[]) {
   return 1;
 }
 
+QStringList installedExtensionNames() {
+  QStringList names;
+  for (const auto& extension : installed())
+    names << extension.name;
+  return names;
+}
+
 void setupExtensions(ViewerWindow& window) {
-  QActionGroup* transforms = nullptr;
-  for (const auto& extension : installed()) {
-    if (!extension.reads.isEmpty())
-      continue;
-    if (!transforms)
-      transforms = new QActionGroup(&window);
-    auto* action = transforms->addAction("Run extension: " + extension.name);
-    window.addAction(action);
-    QObject::connect(action, &QAction::triggered, &window, [&window, extension, transforms]() {
-      transforms->setEnabled(false);
-      auto* progress =
-          new QProgressDialog("Running " + extension.name + "…", "Cancel", 0, 0, &window);
-      auto* run = new Run(extension);
-      run->setParent(progress);
-      const auto done = [&window, transforms, progress](const QString& error) {
-        transforms->setEnabled(true);
-        progress->hide();
-        progress->deleteLater();
-        if (!error.isEmpty())
-          QMessageBox::warning(&window, "Extension", error.toHtmlEscaped().replace("\n", "<br>"));
-      };
-      QObject::connect(progress, &QProgressDialog::canceled, &run->process, &QProcess::kill);
-      QObject::connect(&run->process,
-                       &QProcess::errorOccurred,
-                       progress,
-                       [run, done](QProcess::ProcessError error) {
-                         if (error == QProcess::FailedToStart)
-                           done(run->process.errorString());
-                       });
-      if (!run->work.isValid())
-        return done(run->work.errorString());
-      const auto input = run->work.filePath("input.vtk");
-      vtkSmartPointer<vtkDataSet> source = window.activeMesh();
-      if (!source)
-        return done("Select a pane with a single mesh to run an extension.");
-      auto mesh = window.extensionInput();
-      if (!mesh)
-        return done("Could not read the current frame.");
-      if (!writeMesh(mesh, "vtk", input))
-        return done("Could not export the active mesh.");
-      run->chooseScalar(mesh);
-      const auto changed = [&window, source, revision = source->GetMTime()] {
-        return window.activeMesh() != source || source->GetMTime() != revision;
-      };
-      QObject::connect(&run->process,
-                       qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                       progress,
-                       [&window, run, progress, done, changed]() {
-                         if (progress->wasCanceled())
-                           return done({});
-                         vtkSmartPointer<vtkDataSet> result;
-                         if (const auto error = run->finish(&result); !error.isEmpty())
-                           return done(error);
-                         progress->reset();
-                         if (!changed() && !run->confirmResult(window, result))
-                           return done({});
-                         if (changed())
-                           return done("The active mesh changed. Run the extension again.");
-                         window.applyResult(result, run->scalar, run->extension.name);
-                         done({});
-                       });
-      if (const auto error = run->start(input); !error.isEmpty())
-        return done(error);
-      QTimer::singleShot(kRunTimeoutMs, &run->process, &QProcess::kill);
-      progress->setValue(0);
-    });
-  }
+  auto* commands = new QActionGroup(&window);
+  const auto refresh = [&window, commands](bool busy) {
+    // The window owns Manage extensions. Only the run actions belong to the group.
+    qDeleteAll(commands->findChildren<QAction*>());
+    if (busy)
+      return;
+    for (const auto& extension : installed()) {
+      if (!extension.reads.isEmpty())
+        continue;
+      auto* action = commands->addAction("Run extension: " + extension.name);
+      window.addAction(action);
+      QObject::connect(action, &QAction::triggered, &window, [&window, extension, commands]() {
+        runTransform(window, extension, commands);
+      });
+    }
+  };
+  commands->addAction(addExtensionMenu(window, refresh));
+  refresh(false);
 }
