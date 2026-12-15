@@ -1,5 +1,5 @@
 #pragma once
-#include "Volume.h"
+#include "MeshParser.h"
 
 #include <array>
 #include <memory>
@@ -42,9 +42,13 @@ struct MeshLoadResult {
   std::shared_ptr<TemporalSource> temporal;
   std::vector<LoadedVolume> volumes;
   size_t temporalMesh = 0;
+  bool usedReader = false; // The imported file may have a writable suffix but a private format.
 };
 
-MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles);
+// Only called for named inputs that no built-in parser recognizes.
+using MeshReader = std::optional<parser::Result>(const std::string&, std::string& error);
+MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles,
+                          MeshReader* fallback = nullptr);
 
 // Merges every file into one group so they share a view. Parts of a multipart file
 // keep their file name as a prefix to stay distinguishable.

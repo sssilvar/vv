@@ -3,6 +3,9 @@
 ### Added
 
 - A small download icon appears when vv finds a release in the background. The command palette lets you check manually or turn off automatic checks.
+- Install extensions from local directories or Git. Readers open additional formats, including OBJ and PLY with the PyVista example. Run a transform such as normals, then choose whether to show the result in the current window and save it when closing.
+- The normals example colors faces by the signed Z component of their normals without smoothing the surface. Press **V** to inspect the full vectors.
+- When an extension produces a scalar that already exists, choose whether to keep both or replace it.
 
 ### Changed
 

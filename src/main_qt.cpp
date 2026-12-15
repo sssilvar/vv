@@ -1,3 +1,4 @@
+#include "Extensions.h"
 #include "MeshLoading.h"
 #include "SelfUpdate.h"
 #include "TemporalSource.h"
@@ -68,7 +69,8 @@ Args parseArgs(int argc, char* argv[]) {
   Args args;
   std::string range;
   cxxopts::Options options("vv", "A Qt-based mesh viewer");
-  options.positional_help("<meshfile> [<meshfile2> ...] | update");
+  options.positional_help(
+      "<meshfile> [<meshfile2> ...] | update | extension <install|list|run>");
   options.add_options()(
       "s,split",
       "Open every file split into a tile per scalar instead of one scalar at a time",
@@ -147,6 +149,9 @@ QString binaryPath() {
 } // namespace
 
 int main(int argc, char* argv[]) try {
+  if (argc >= 2 && std::string(argv[1]) == "extension")
+    return runExtensionCommand(argc, argv);
+
   // Apply before parsing options or consuming a mesh from stdin. Keep all three
   // streams attached to the new process so pipes and exit codes still work.
   const QString binary = binaryPath();
@@ -175,7 +180,7 @@ int main(int argc, char* argv[]) try {
   }
   Args args = parseArgs(argc, argv);
 
-  MeshLoadResult loadResult = loadMeshes(args.meshfiles);
+  MeshLoadResult loadResult = loadMeshes(args.meshfiles, readExtensionMesh);
   if (!loadResult.ok) {
     std::cerr << loadResult.error << '\n';
     return loadResult.exitCode;
@@ -218,6 +223,7 @@ int main(int argc, char* argv[]) try {
     window.setGeometry(QStyle::alignedRect(
         Qt::LeftToRight, Qt::AlignCenter, window.size().boundedTo(available.size()), available));
   }
+  setupExtensions(window);
   window.showMaximized();
   setupUpdates(window, window.updateButton(), package, failure);
   return QApplication::exec();

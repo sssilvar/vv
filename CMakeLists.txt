@@ -244,7 +244,7 @@ set_target_properties(vv_updates PROPERTIES AUTOMOC ON)
 target_include_directories(vv_updates PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(vv_updates PRIVATE vv_options vv_ui PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
 
-add_executable(vv src/main_qt.cpp)
+add_executable(vv src/main_qt.cpp src/Extensions.cpp src/include/Extensions.h)
 set_target_properties(vv PROPERTIES AUTOMOC ON)
 target_link_libraries(vv PRIVATE vv_options vv_viewer vv_updates cxxopts::cxxopts)
 

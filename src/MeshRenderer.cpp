@@ -220,7 +220,8 @@ void MeshRenderer::setRenderContext(vtkRenderWindow* externalWindow,
 void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
                          const std::vector<MeshGroup>& groups,
                          const std::vector<std::array<double, 3>>& colorsHex,
-                         PaneMode mode) {
+                         PaneMode mode,
+                         const ScalarField& initialField) {
   sceneMeshes = meshes;
   if (!context.window) {
     context.window = vtkSmartPointer<vtkRenderWindow>::New();
@@ -253,12 +254,14 @@ void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
             return arrayForAssociation(meshes[mesh], candidate.name, candidate.association) !=
                    nullptr;
           })) {
+        if (pane.fields.empty() || (candidate.name == initialField.name &&
+                                    candidate.association == initialField.association))
+          pane.first = static_cast<int>(pane.fields.size());
         pane.fields.push_back(field);
       }
     }
     if (!pane.fields.empty()) {
       pane.mode = mode;
-      pane.first = 0;
     }
     // Enough for a page of fields, or for the first tile and a reference per field.
     pane.tileCount = std::max(std::clamp<size_t>(pane.fields.size(), 1, kMaxFacetPage),

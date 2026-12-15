@@ -57,6 +57,7 @@ Press **Space** to cycle fields, or to play/pause a time series. **Shift+Space**
 ## Documentation
 
 - [Usage](docs/usage.md): inputs, fields, comparisons, controls and shortcuts.
+- [Extensions](docs/extensions.md) covers adding file readers and computing normals with PyVista.
 - [Building](docs/building.md): dependencies, platform setup, source installation and packaging.
 - [Contributing](CONTRIBUTING.md): change boundaries, tests, checks and benchmarks for human and AI contributors.
 - [Changelog](CHANGELOG.md): release history.

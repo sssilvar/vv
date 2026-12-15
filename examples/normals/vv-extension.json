@@ -1,0 +1,5 @@
+{
+  "name": "normals",
+  "cellScalar": "normal_z",
+  "command": ["uv", "run", "--script", "normals.py"]
+}

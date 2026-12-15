@@ -60,6 +60,8 @@ struct ViewerOptions {
   bool annotate = false;
 };
 
+bool writeMesh(vtkDataSet* mesh, const QString& format, const QString& path);
+
 class QWidget;
 class vtkCellPicker;
 class vtkLookupTable;
@@ -76,8 +78,13 @@ public:
   ~ViewerWindow() override;
   UpdateButton updateButton();
 
+  // A transform needs a single mesh in the active pane.
+  vtkDataSet* activeMesh() const;
+  vtkSmartPointer<vtkDataSet> extensionInput();
+  void applyResult(vtkDataSet* mesh, const ScalarField& field, const QString& name);
+
 protected:
-  // Asks to save, discard or keep unsaved labels.
+  // Asks to save, discard or keep unsaved labels and extension results.
   void closeEvent(QCloseEvent* event) override;
 
 private:
@@ -91,7 +98,7 @@ private:
   void buildViewport(vtkGenericOpenGLRenderWindow* renderWindow);
   QWidget* buildSliceViews(QWidget* parent); // the column beside the 3-D view
   void refreshSliceViews();                  // and the 3-D view's planes
-  void setupPanes(); // the scene, then a pager and label per pane and a legend per tile
+  void setupPanes(const ScalarField& field = {});
   ColorBarWidget* makeLegend(size_t tile);
   void connectColors(ColorControl* control, std::optional<size_t> tile);
   void fillLayersPanel();
@@ -120,7 +127,7 @@ private:
   enum class SaveMode { InPlace, NewFile };
   // InPlace replaces the opened file, after a confirmation the user can turn off, or
   // asks for a file when vv cannot write it back; false when canceled or not written.
-  bool saveAnnotations(SaveMode mode);
+  bool saveMesh(SaveMode mode);
   QString inPlacePath() const; // empty when the opened file cannot be written back
   void syncAnnotateKeys();
   // Compare maps: other fields of the file beside the painted view while annotating.
@@ -163,6 +170,7 @@ private:
   void chooseCategoryPalette(size_t field, const QString& id); // a PaletteOption id
   void changeCategoryColor(size_t field, int entry, const std::optional<QColor>& color);
   void showClipRange(size_t field); // on its legends and the Color panel
+  void syncVectors();
   void cycleVectorField();
   void syncColorPanel();   // enables the Color tool for a field, showing its colors
   void updateColorRange(); // the panel's range and histogram, from the loaded data
@@ -196,6 +204,8 @@ private:
 
   MeshLoadResult load_;
   ViewerOptions options_;
+  std::optional<size_t> resultMesh_;
+  std::vector<QAction*> saveKeys_;
   std::vector<std::array<double, 3>> partColors_;
 
   MeshRenderer renderer_;
@@ -230,10 +240,8 @@ private:
   std::vector<PaneUi> paneUi_;           // parallel to the renderer's panes
   std::vector<ColorBarWidget*> legends_; // parallel to the renderer's tiles
   size_t activePane_ = 0;
-  FieldList* fieldList_ = nullptr; // opened from a pager or a compare chip
-  // The pager or chip the list opened from, which live as long as the window. Not a QPointer:
-  // clang-analyzer 18 reports a false use-after-free in ~QWeakPointer.
-  const QWidget* listAnchor_ = nullptr;
+  FieldList* fieldList_ = nullptr;        // opened from a pager or a compare chip
+  const QWidget* listAnchor_ = nullptr;   // Only while open. Applying a result replaces the pagers.
   std::function<void(int)> listChoose_;   // takes the row picked in it
   std::vector<ScalarField> vectorFields_; // 3-component arrays, drawn as glyphs
   int activeVectorIdx_ = -1;

@@ -1,6 +1,5 @@
 #include "MeshLoading.h"
 
-#include "MeshParser.h"
 #include "TemporalSource.h"
 #include "mesh_utils.h"
 
@@ -67,7 +66,7 @@ private:
 
 } // namespace
 
-MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
+MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles, MeshReader* fallback) {
   MeshLoadResult result;
   TempFileCleanup tmpCleanup;
 
@@ -93,6 +92,10 @@ MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
     }
 
     auto parsed = parser::parseFile(realFilename);
+    if (!parsed && fallback && filename != "-") {
+      parsed = fallback(realFilename, result.error);
+      result.usedReader = parsed.has_value();
+    }
     if (!parsed) {
       result.exitCode = 2;
       result.error = "No suitable parser found for file: " + filename;
@@ -101,7 +104,8 @@ MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles) {
     const auto& parsedMeshes = parsed->parts;
     if (parsedMeshes.empty() && !parsed->volume) {
       result.exitCode = 3;
-      result.error = "Failed to parse mesh: " + filename;
+      if (result.error.empty())
+        result.error = "Failed to parse mesh: " + filename;
       return result;
     }
 
