@@ -172,6 +172,7 @@ target_link_libraries(vv_mesh PRIVATE vv_options)
 # Overlay widgets: Qt only, so the widget tests run them without VTK or OpenGL.
 add_library(vv_ui STATIC
   src/AnnotationBar.cpp
+  src/ColorControl.cpp
   src/ColorBarWidget.cpp
   src/ColorPanel.cpp
   src/Colormaps.cpp
@@ -192,6 +193,7 @@ add_library(vv_ui STATIC
   src/StylePanel.cpp
   src/ToolRail.cpp
   src/include/AnnotationBar.h
+  src/include/ColorControl.h
   src/include/ColorBarWidget.h
   src/include/ColorPanel.h
   src/include/Colormaps.h

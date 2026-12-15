@@ -14,12 +14,7 @@ constexpr int kIconSize = 20;
 } // namespace
 
 ToolRail::ToolRail(QWidget* parent) : QWidget(parent) {
-  setObjectName("toolRail");
-  setAttribute(Qt::WA_StyledBackground, true);
-  // A press on the rail's padding must not reach the viewport and start a rotation.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
+  overlay::setupOverlay(this, QStringLiteral("toolRail"));
   setStyleSheet(
       QStringLiteral("QWidget#toolRail { background: %1; border: 1px solid %6;"
                      "  border-radius: 16px; }"

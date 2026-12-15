@@ -70,7 +70,7 @@ public:
   vtkLookupTable* labelTable() const {
     return labelTable_;
   }
-  void setOutline(bool outline); // filled masks are translucent
+  void setOutline(bool enabled); // filled masks are translucent
   bool outline() const {
     return outline_;
   }

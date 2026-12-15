@@ -7,13 +7,39 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QProxyStyle>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QStyleOption>
 #include <QToolButton>
+#include <QVariant>
 #include <QWidget>
+#include <algorithm>
+
+// QMouseEvent::localPos() is deprecated in Qt 6, position() absent in Qt 5.
+QPointF mouseLocalPos(const QMouseEvent* ev) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  return ev->position();
+#else
+  return ev->localPos();
+#endif
+}
 
 namespace overlay {
+
+QString fromView(std::string_view text) {
+  return QString::fromUtf8(text.data(), static_cast<int>(text.size()));
+}
+
+QColor toQColor(const std::array<double, 3>& rgb) {
+  // QColor uses float in Qt 6 and qreal in Qt 5.
+  using Component = decltype(QColor().redF());
+  return QColor::fromRgbF(static_cast<Component>(rgb[0]),
+                          static_cast<Component>(rgb[1]),
+                          static_cast<Component>(rgb[2]));
+}
 
 namespace {
 class MenuStyle final : public QProxyStyle {
@@ -59,6 +85,43 @@ QColor solidBorder(const QColor& border, const QColor& fill) {
   return over(border, over(fill, kPopupSurface));
 }
 
+void setupOverlay(QWidget* widget, const QString& name) {
+  widget->setObjectName(name);
+  widget->setAttribute(Qt::WA_StyledBackground);
+  // Presses on the padding must not paint or rotate the mesh behind it.
+  widget->setAttribute(Qt::WA_NoMousePropagation);
+  widget->setFocusPolicy(Qt::NoFocus);
+  widget->setCursor(Qt::ArrowCursor);
+}
+
+void setStyleFlag(QWidget* widget, const char* name, bool value) {
+  if (widget->property(name).toBool() == value) {
+    return;
+  }
+  widget->setProperty(name, value);
+  // Style sheets read dynamic properties when the widget is polished.
+  widget->style()->unpolish(widget);
+  widget->style()->polish(widget);
+}
+
+QScrollArea* panelScrollArea(QWidget* parent, const QString& name) {
+  auto* scroll = new QScrollArea(parent);
+  scroll->setObjectName(name);
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  scroll->setWidgetResizable(true);
+  scroll->setFocusPolicy(Qt::NoFocus);
+  scroll->viewport()->setAutoFillBackground(false);
+  return scroll;
+}
+
+QSize fittedPanelSize(const QSize& size, int maxHeight, const QScrollArea* scroll) {
+  if (size.height() <= maxHeight) {
+    return size;
+  }
+  return {size.width() + scroll->verticalScrollBar()->sizeHint().width(), std::max(1, maxHeight)};
+}
+
 QString panelStyleSheet(const QString& name) {
   return QStringLiteral(
              "QWidget#%1 { background: %2; border: 1px solid %3; border-radius: %4px; }"
@@ -74,6 +137,10 @@ QString panelStyleSheet(const QString& name) {
              "QToolButton#panelSegment { font-size: 12px; padding: 2px 12px;"
              "  border-radius: 6px; }"
              "QToolButton#panelSegment:checked { border-color: transparent; }"
+             "QSlider::groove:horizontal { height: 4px; background: %10; border-radius: 2px; }"
+             "QSlider::handle:horizontal { width: 12px; margin: -5px 0; border-radius: 6px;"
+             "  background: %6; }"
+             "QSlider::sub-page:horizontal { background: %9; border-radius: 2px; }"
              "QScrollBar:vertical { background: transparent; width: 8px;"
              "  margin: 10px 2px 10px 0; }"
              "QScrollBar::handle:vertical { background: %10; border-radius: 3px;"

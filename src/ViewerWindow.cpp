@@ -220,10 +220,6 @@ QRect noticeGeometry(const QWidget* viewport, const QWidget* notice, const QWidg
   return {(viewport->width() - width) / 2, top, width, hint.height()};
 }
 
-QString QStringFromUtf8(const std::string& value) {
-  return QString::fromUtf8(value.c_str());
-}
-
 std::vector<vtkDataSet*> rawPointers(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes) {
   std::vector<vtkDataSet*> pointers;
   pointers.reserve(meshes.size());
@@ -234,7 +230,7 @@ std::vector<vtkDataSet*> rawPointers(const std::vector<vtkSmartPointer<vtkDataSe
 }
 
 QString scalarTitle(const ScalarField& field) {
-  QString title = QStringFromUtf8(field.name);
+  QString title = overlay::fromView(field.name);
   if (field.association == FieldAssociation::Cell) {
     title += QStringLiteral(" (cells)");
   }
@@ -256,16 +252,6 @@ QCursor makeBrushCursor() {
   return QCursor(pix, kSize / 2, kSize / 2);
 }
 
-QColor qColor(const std::array<double, 3>& rgb) {
-  return QColor::fromRgbF(static_cast<QColorComponent>(rgb[0]),
-                          static_cast<QColorComponent>(rgb[1]),
-                          static_cast<QColorComponent>(rgb[2]));
-}
-
-QString fromView(std::string_view text) {
-  return QString::fromUtf8(text.data(), static_cast<int>(text.size()));
-}
-
 // Legend rows for a categorical scalar: analysis unique values + LUT colors,
 // in ascending value order, then NaN if present (see categoryValue).
 std::vector<std::pair<QString, QColor>> categoricalEntries(vtkLookupTable* lut,
@@ -282,12 +268,13 @@ std::vector<std::pair<QString, QColor>> categoricalEntries(vtkLookupTable* lut,
     }
     double rgba[4];
     lut->GetTableValue(row, rgba);
-    entries.push_back(
-        {QString::fromStdString(lut->GetAnnotation(row)), qColor({rgba[0], rgba[1], rgba[2]})});
+    entries.push_back({QString::fromStdString(lut->GetAnnotation(row)),
+                       overlay::toQColor({rgba[0], rgba[1], rgba[2]})});
   }
   if (analysis.hasNaN) {
     const double* rgba = lut->GetNanColor();
-    entries.push_back({QStringLiteral("NaN / No value"), qColor({rgba[0], rgba[1], rgba[2]})});
+    entries.push_back(
+        {QStringLiteral("NaN / No value"), overlay::toQColor({rgba[0], rgba[1], rgba[2]})});
   }
   return entries;
 }
@@ -302,7 +289,8 @@ std::vector<PaletteOption> paletteOptions(const ScalarAnalysis& analysis) {
     for (auto value = analysis.uniqueValues.begin();
          value != analysis.uniqueValues.end() && rank < kStrip;
          ++value, ++rank) {
-      colors.push_back(qColor(categoryColor(coloring, analysis.fileColors, *value, rank)));
+      colors.push_back(
+          overlay::toQColor(categoryColor(coloring, analysis.fileColors, *value, rank)));
     }
     return colors;
   };
@@ -311,18 +299,19 @@ std::vector<PaletteOption> paletteOptions(const ScalarAnalysis& analysis) {
     CategoryColoring coloring;
     coloring.palette = &palette;
     const bool fromFile = &palette == &categoryPalettes().front() && !analysis.fileColors.empty();
-    options.push_back({fromView(palette.id),
-                       fromView(palette.label),
-                       fromFile ? QStringLiteral("The file's colors") : fromView(palette.detail),
-                       strip(coloring)});
+    options.push_back(
+        {overlay::fromView(palette.id),
+         overlay::fromView(palette.label),
+         fromFile ? QStringLiteral("The file's colors") : overlay::fromView(palette.detail),
+         strip(coloring)});
   }
   if (!analysis.coloring.customColors.empty()) {
     CategoryColoring custom = analysis.coloring;
     custom.custom = true;
     options.push_back(
-        {fromView(kCustomPaletteId),
+        {overlay::fromView(kCustomPaletteId),
          QStringLiteral("Custom"),
-         QStringLiteral("Your colors over %1").arg(fromView(custom.customBase->label)),
+         QStringLiteral("Your colors over %1").arg(overlay::fromView(custom.customBase->label)),
          strip(custom)});
   }
   return options;
@@ -330,7 +319,7 @@ std::vector<PaletteOption> paletteOptions(const ScalarAnalysis& analysis) {
 
 // The PaletteOption id of how a field is colored now.
 QString paletteId(const CategoryColoring& coloring) {
-  return fromView(coloring.custom ? kCustomPaletteId : coloring.palette->id);
+  return overlay::fromView(coloring.custom ? kCustomPaletteId : coloring.palette->id);
 }
 
 // The category value shown at categoricalEntries()[entry].
@@ -864,7 +853,7 @@ void ViewerWindow::refreshSliceViews() {
 
 void ViewerWindow::setupWindowTitle() {
   if (load_.meshes.names.empty() && !load_.volumes.empty()) {
-    setWindowTitle(QStringFromUtf8(load_.volumes.front().name) + QStringLiteral("[*] - vv"));
+    setWindowTitle(overlay::fromView(load_.volumes.front().name) + QStringLiteral("[*] - vv"));
     return;
   }
   if (load_.meshes.names.empty() || load_.meshes.names.front().empty()) {
@@ -872,7 +861,7 @@ void ViewerWindow::setupWindowTitle() {
     return;
   }
 
-  const QString source = QStringFromUtf8(load_.meshes.names.front());
+  const QString source = overlay::fromView(load_.meshes.names.front());
   const bool stdinSource = source == QStringLiteral("-");
   const QFileInfo file(source);
   QString title = stdinSource ? QStringLiteral("Standard input") : file.fileName();
@@ -923,47 +912,13 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
   // Opened from the rail's Color button; it edits colorField().
   colorPanel_ = new ColorPanel(vtkWidget_);
   colorPanel_->setVisible(false);
-  QObject::connect(
-      colorPanel_, &ColorPanel::colormapChosen, this, [this](const QString& id, bool reversed) {
-        if (const auto field = colorField()) {
-          chooseColormap(*field, id.toStdString(), reversed);
-        }
-      });
+  connectColors(colorPanel_, std::nullopt);
   QObject::connect(colorPanel_, &ColorPanel::outOfRangeChosen, this, [this](OutOfRange outside) {
     const auto field = colorField();
     if (field && renderer_.setOutOfRange(*field, outside)) {
       fieldChanged(*field);
     }
   });
-  QObject::connect(colorPanel_, &ColorPanel::clipRangeChanged, this, [this](double lo, double hi) {
-    if (const auto field = colorField()) {
-      clipField(*field, lo, hi);
-    }
-  });
-  connect(colorPanel_,
-          &ColorPanel::clipValueFormatChanged,
-          this,
-          [this](ColorBarWidget::Bound bound, ColorBarWidget::ValueFormat format) {
-            const auto field = colorField();
-            for (size_t tile = 0; field && tile < legends_.size(); ++tile) {
-              if (renderer_.tiles()[tile].field == field) {
-                legends_[tile]->setClipValueFormat(bound, format);
-              }
-            }
-          });
-  QObject::connect(colorPanel_, &ColorPanel::paletteChosen, this, [this](const QString& id) {
-    if (const auto field = colorField()) {
-      chooseCategoryPalette(*field, id);
-    }
-  });
-  QObject::connect(colorPanel_,
-                   &ColorPanel::categoryColorChanged,
-                   this,
-                   [this](int entry, const std::optional<QColor>& color) {
-                     if (const auto field = colorField()) {
-                       changeCategoryColor(*field, entry, color);
-                     }
-                   });
 
   // Zero-delay single shot: one pick per event-loop turn, at the latest position.
   probeTimer_ = new QTimer(this);
@@ -1041,7 +996,8 @@ void ViewerWindow::setupPanes() {
   for (size_t pane = 0; pane < panes.size(); ++pane) {
     PaneUi ui;
     if (panes.size() > 1) {
-      ui.label = new PanelLabel(pane, QStringFromUtf8(load_.meshes.groups[pane].name), vtkWidget_);
+      ui.label =
+          new PanelLabel(pane, overlay::fromView(load_.meshes.groups[pane].name), vtkWidget_);
     }
     if (!panes[pane].fields.empty()) {
       ui.pager = barPager ? playbackBar_->pager()
@@ -1073,25 +1029,32 @@ ColorBarWidget* ViewerWindow::makeLegend(size_t tile) {
   auto* legend = new ColorBarWidget(vtkWidget_);
   legend->setVisible(false);
   legend->setFocusPolicy(Qt::NoFocus);
-  const auto shown = [this, tile]() { return renderer_.tiles()[tile].field; };
   connect(legend, &ColorBarWidget::sizeHintChanged, this, &ViewerWindow::layoutPanes);
-  connect(legend,
-          &ColorBarWidget::colormapChosen,
+  connectColors(legend, tile);
+  return legend;
+}
+
+void ViewerWindow::connectColors(ColorControl* control, std::optional<size_t> tile) {
+  const auto shown = [this, tile]() {
+    return tile ? renderer_.tiles()[*tile].field : colorField();
+  };
+  connect(control,
+          &ColorControl::colormapChosen,
           this,
           [this, shown](const QString& id, bool reversed) {
             if (const auto field = shown()) {
               chooseColormap(*field, id.toStdString(), reversed);
             }
           });
-  connect(legend, &ColorBarWidget::clipRangeChanged, this, [this, shown](double lo, double hi) {
+  connect(control, &ColorControl::clipRangeChanged, this, [this, shown](double lo, double hi) {
     if (const auto field = shown()) {
       clipField(*field, lo, hi);
     }
   });
-  connect(legend,
-          &ColorBarWidget::clipValueFormatChanged,
+  connect(control,
+          &ColorControl::clipValueFormatChanged,
           this,
-          [this, shown](ColorBarWidget::Bound bound, ColorBarWidget::ValueFormat format) {
+          [this, shown](ColorControl::Bound bound, ColorControl::ValueFormat format) {
             const auto field = shown();
             for (size_t other = 0; field && other < legends_.size(); ++other) {
               if (renderer_.tiles()[other].field == field) {
@@ -1099,20 +1062,19 @@ ColorBarWidget* ViewerWindow::makeLegend(size_t tile) {
               }
             }
           });
-  connect(legend,
-          &ColorBarWidget::categoryColorChanged,
+  connect(control,
+          &ColorControl::categoryColorChanged,
           this,
           [this, shown](int entry, const std::optional<QColor>& color) {
             if (const auto field = shown()) {
               changeCategoryColor(*field, entry, color);
             }
           });
-  connect(legend, &ColorBarWidget::paletteChosen, this, [this, shown](const QString& id) {
+  connect(control, &ColorControl::paletteChosen, this, [this, shown](const QString& id) {
     if (const auto field = shown()) {
       chooseCategoryPalette(*field, id);
     }
   });
-  return legend;
 }
 
 void ViewerWindow::changeVisibility(const std::vector<LayerVisibilityChange>& changes) {
@@ -1139,19 +1101,16 @@ void ViewerWindow::fillLayersPanel() {
   files.reserve(load_.meshes.groups.size());
   for (const MeshGroup& group : load_.meshes.groups) {
     LayerFile file;
-    file.name = QStringFromUtf8(group.name);
+    file.name = overlay::fromView(group.name);
     if (!group.partIndices.empty() && group.partIndices.front() < load_.meshes.names.size()) {
-      const QString path = QStringFromUtf8(load_.meshes.names[group.partIndices.front()]);
+      const QString path = overlay::fromView(load_.meshes.names[group.partIndices.front()]);
       file.path = path == QStringLiteral("-") ? QStringLiteral("Standard input")
                                               : QFileInfo(path).absoluteFilePath();
     }
     file.parts.reserve(group.partIndices.size());
     for (size_t partIndex : group.partIndices) {
-      const std::array<double, 3>& rgb = partColors_[partIndex];
-      file.parts.push_back({QStringFromUtf8(load_.meshes.partNames[partIndex]),
-                            QColor::fromRgbF(static_cast<QColorComponent>(rgb[0]),
-                                             static_cast<QColorComponent>(rgb[1]),
-                                             static_cast<QColorComponent>(rgb[2]))});
+      file.parts.push_back({overlay::fromView(load_.meshes.partNames[partIndex]),
+                            overlay::toQColor(partColors_[partIndex])});
     }
     files.push_back(std::move(file));
   }
@@ -1325,7 +1284,8 @@ void ViewerWindow::bindLabelArray() {
   const auto addLabel = [&labels, this](double value) {
     double rgb[3];
     labelLut_->GetColor(value, rgb);
-    labels.push_back({QString::number(value, 'g', 15), qColor({rgb[0], rgb[1], rgb[2]})});
+    labels.push_back(
+        {QString::number(value, 'g', 15), overlay::toQColor({rgb[0], rgb[1], rgb[2]})});
   };
   if (shown) {
     // The swatches are the categories, with the whole-number gaps filled when they fit
@@ -1755,7 +1715,7 @@ QString ViewerWindow::inPlacePath() const {
       load_.meshes.names.empty()) {
     return {};
   }
-  const QFileInfo file(QStringFromUtf8(load_.meshes.names.front()));
+  const QFileInfo file(overlay::fromView(load_.meshes.names.front()));
   const QString suffix = file.suffix().toLower();
   vtkDataSet* mesh = renderer_.getPrimaryMesh();
   const bool writable =
@@ -1809,7 +1769,7 @@ bool ViewerWindow::saveAnnotations(SaveMode mode) {
     const bool poly = pd != nullptr;
     QString suggested;
     if (!load_.meshes.names.empty()) {
-      QFileInfo fi(QStringFromUtf8(load_.meshes.names.front()));
+      QFileInfo fi(overlay::fromView(load_.meshes.names.front()));
       suggested =
           fi.dir().filePath(fi.completeBaseName() + (poly ? QStringLiteral(".labeled.vtp")
                                                           : QStringLiteral(".labeled.vtu")));
@@ -1927,7 +1887,7 @@ void ViewerWindow::openCompareList(size_t slot) {
   for (const size_t field : fields) {
     const SceneField& scene = renderer_.fields()[field];
     SearchItem item;
-    item.text = QStringFromUtf8(scene.field.name);
+    item.text = overlay::fromView(scene.field.name);
     item.detail = legendSubtitle(scene.field.association, scene.analysis);
     item.current = compareFields_[slot] == field;
     items.push_back(std::move(item));
@@ -1971,7 +1931,7 @@ void ViewerWindow::layoutCompareOverlays() {
     divider->lower();
 
     const SceneField& field = renderer_.fields()[*tile.field];
-    chip->setField(QStringFromUtf8(field.field.name),
+    chip->setField(overlay::fromView(field.field.name),
                    legendSubtitle(field.field.association, field.analysis));
     const QRect area = view.adjusted(
         kFacetLegendMargin, kFacetLegendMargin, -kFacetLegendMargin, -kFacetLegendMargin);
@@ -2126,7 +2086,7 @@ void ViewerWindow::syncPager(size_t index) {
   const auto first = static_cast<size_t>(pane.first);
   QStringList names;
   for (size_t position = first; position < first + pane.shownCount(); ++position) {
-    names << QStringFromUtf8(renderer_.fields()[pane.fields[position]].field.name);
+    names << overlay::fromView(renderer_.fields()[pane.fields[position]].field.name);
   }
   pager->setPage(facetPageLabel(first, pane.shownCount(), pane.fields.size()),
                  names.join(QStringLiteral(", ")),
@@ -2146,7 +2106,7 @@ void ViewerWindow::syncLegend(size_t index) {
   const SceneField& field = renderer_.fields()[*tile.field];
   // A tile among others keeps its line short.
   const bool single = renderer_.panes()[tile.pane].mode == PaneMode::Single && !tile.reference;
-  legend->setTitle(QStringFromUtf8(field.field.name));
+  legend->setTitle(overlay::fromView(field.field.name));
   legend->setSubtitle(legendSubtitle(
       single ? std::optional<FieldAssociation>(field.field.association) : std::nullopt,
       field.analysis));
@@ -2253,7 +2213,7 @@ SearchItem ViewerWindow::fieldItem(size_t index, int position) const {
     return item;
   }
   const SceneField& field = renderer_.fields()[pane.fields[static_cast<size_t>(position)]];
-  item.text = QStringFromUtf8(field.field.name);
+  item.text = overlay::fromView(field.field.name);
   item.detail = legendSubtitle(field.field.association, field.analysis);
   item.current = pane.first >= 0 && position >= pane.first &&
                  position < pane.first + static_cast<int>(pane.shownCount());
@@ -2332,7 +2292,7 @@ std::vector<PaletteItem> ViewerWindow::paletteItems() {
     const ColormapChoice& choice = renderer_.fields()[*field].analysis.colormap;
     for (const Colormap& map : colormaps()) {
       SearchItem row;
-      row.text = fromView(map.label);
+      row.text = overlay::fromView(map.label);
       row.detail = colormapGroupName(map.group);
       row.current = &map == choice.map;
       row.group = QStringLiteral("Colormaps");
@@ -2423,7 +2383,7 @@ void ViewerWindow::syncColorPanel() {
   const SceneField& scene = renderer_.fields()[*field];
   colorAction_->setEnabled(true);
   colorAction_->setToolTip(railToolTip(colorAction_));
-  colorPanel_->setField(QStringFromUtf8(scene.field.name));
+  colorPanel_->setField(overlay::fromView(scene.field.name));
   if (scene.analysis.categorical) {
     colorPanel_->setCategories(paletteOptions(scene.analysis),
                                paletteId(scene.analysis.coloring),
@@ -2717,7 +2677,7 @@ void ViewerWindow::buildRail() {
 void ViewerWindow::saveSnapshot() {
   QString suggested = QStringLiteral("vv.png");
   if (!load_.meshes.names.empty()) {
-    const QFileInfo fi(QStringFromUtf8(load_.meshes.names.front()));
+    const QFileInfo fi(overlay::fromView(load_.meshes.names.front()));
     suggested = fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".png"));
   }
   const QString path = QFileDialog::getSaveFileName(
@@ -2815,10 +2775,11 @@ void ViewerWindow::showProbe() {
     }
     ProbeReading reading;
     reading.source = meshSource(match.mesh);
-    reading.field = QStringFromUtf8(match.field);
+    reading.field = overlay::fromView(match.field);
     reading.value = match.value;
     if (match.category) {
-      reading.category = {QStringFromUtf8(match.category->label), qColor(match.category->rgb)};
+      reading.category = {overlay::fromView(match.category->label),
+                          overlay::toQColor(match.category->rgb)};
     }
     reading.cell = static_cast<qint64>(match.cell);
     card->setPinned(pin_.has_value());
@@ -2897,7 +2858,7 @@ void ViewerWindow::showTrace() {
   }
   const SceneField& field = renderer_.fields()[*traced_];
   playbackBar_->setTraceLabel(
-      QStringLiteral("%1 at cell %2").arg(QStringFromUtf8(field.field.name)).arg(pin_->cell));
+      QStringLiteral("%1 at cell %2").arg(overlay::fromView(field.field.name)).arg(pin_->cell));
   playbackBar_->setTrace(trace_.values(), field.globalRange[0], field.globalRange[1]);
 }
 
@@ -2913,10 +2874,10 @@ QString ViewerWindow::meshSource(size_t mesh) const {
     }
     QStringList names;
     if (groups.size() > 1) {
-      names << fileLetter(index) << QStringFromUtf8(group.name);
+      names << fileLetter(index) << overlay::fromView(group.name);
     }
     if (group.partIndices.size() > 1 && mesh < load_.meshes.partNames.size()) {
-      names << QStringFromUtf8(load_.meshes.partNames[mesh]);
+      names << overlay::fromView(load_.meshes.partNames[mesh]);
     }
     return names.join(QStringLiteral(" · "));
   }

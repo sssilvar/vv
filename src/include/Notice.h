@@ -24,12 +24,12 @@ public:
   explicit Notice(QWidget* parent = nullptr);
 
   /// Shows text in place of any notice still showing, for kind's time.
-  void post(const QString& text, NoticeKind kind);
+  void post(const QString& message, NoticeKind kind);
 
   /// How long a notice of kind stays before it fades out: 2 s for Info, 5 s for Error.
   void setDuration(NoticeKind kind, std::chrono::milliseconds duration);
 
-  QString text() const {
+  const QString& text() const {
     return text_;
   }
 

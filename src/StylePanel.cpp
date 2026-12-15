@@ -11,10 +11,8 @@
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSlider>
-#include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QVariant>
 #include <cmath>
 #include <initializer_list>
 
@@ -49,27 +47,16 @@ constexpr Tile kTiles[] = {
 } // namespace
 
 StylePanel::StylePanel(QWidget* parent) : QWidget(parent) {
-  setObjectName("stylePanel");
-  setAttribute(Qt::WA_StyledBackground, true);
-  // A press on the panel's padding must not reach the viewport and start a rotation.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
+  overlay::setupOverlay(this, QStringLiteral("stylePanel"));
   setStyleSheet(
       overlay::panelStyleSheet(objectName()) +
       QStringLiteral(
           "QToolButton#stylePanelTile { font-size: 12px; padding-top: 6px; }"
-          "QLabel#stylePanelKey { font-size: 10px; border: 1px solid %4; border-radius: 4px;"
+          "QLabel#stylePanelKey { font-size: 10px; border: 1px solid %2; border-radius: 4px;"
           "  padding: 0 4px; }"
-          "QLabel#stylePanelKey[onChecked=\"true\"] { border-color: %5; }"
-          "QLabel#stylePanelValue { color: %2; font-size: 12px; }"
-          "QSlider::groove:horizontal { height: 4px; background: %1; border-radius: 2px; }"
-          "QSlider::handle:horizontal { width: 12px; margin: -5px 0; border-radius: 6px;"
-          "  background: %2; }"
-          "QSlider::sub-page:horizontal { background: %3; border-radius: 2px; }")
-          .arg(overlay::css(overlay::kSelectedBorder),
-               overlay::css(overlay::kText),
-               overlay::css(overlay::kAccent),
+          "QLabel#stylePanelKey[onChecked=\"true\"] { border-color: %3; }"
+          "QLabel#stylePanelValue { color: %1; font-size: 12px; }")
+          .arg(overlay::css(overlay::kText),
                overlay::css(overlay::solidBorder(overlay::kSelectedBorder)),
                // About 3:1 on the checked tile's fill, where the plain border nearly vanishes.
                overlay::css(overlay::solidBorder(kCheckedKeyBorder, overlay::kSelected))));
@@ -114,11 +101,8 @@ StylePanel::StylePanel(QWidget* parent) : QWidget(parent) {
       key->ensurePolished();
       key->adjustSize();
       key->move(width - key->width() - 6, 6);
-      // Repolished so the style sheet's [onChecked="true"] rule follows the tile.
       connect(button, &QToolButton::toggled, key, [key](bool checked) {
-        key->setProperty("onChecked", checked);
-        key->style()->unpolish(key);
-        key->style()->polish(key);
+        overlay::setStyleFlag(key, "onChecked", checked);
       });
     }
     row->addWidget(button);

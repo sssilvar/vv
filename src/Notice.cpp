@@ -47,8 +47,8 @@ Notice::Notice(QWidget* parent) : QWidget(parent) {
   connect(hold_, &QTimer::timeout, this, [this]() { fadeTo(0.0, kFadeOut); });
 }
 
-void Notice::post(const QString& text, NoticeKind kind) {
-  text_ = text;
+void Notice::post(const QString& message, NoticeKind kind) {
+  text_ = message;
   kind_ = kind;
   updateGeometry();
   show();

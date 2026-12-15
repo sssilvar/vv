@@ -7,10 +7,8 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QSize>
-#include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QVariant>
 #include <algorithm>
 
 namespace {
@@ -56,12 +54,8 @@ ScalarPager::ScalarPager(PagerPlacement placement, SpaceAction space, QWidget* p
     : QWidget(parent), placement_(placement) {
   const Metrics metrics = metricsFor(placement);
   const bool capsule = placement == PagerPlacement::Capsule;
-  setObjectName("scalarPager");
+  overlay::setupOverlay(this, QStringLiteral("scalarPager"));
   setAttribute(Qt::WA_StyledBackground, capsule);
-  // A press on the capsule's padding must not reach the viewport and start a rotation.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
   const QString surface =
       capsule ? QStringLiteral("QWidget#scalarPager { background: %1; border: 1px solid %2;"
                                "  border-radius: %3px; }"
@@ -182,13 +176,7 @@ void ScalarPager::setSplit(bool split) {
 }
 
 void ScalarPager::setActive(bool active) {
-  if (property("active").toBool() == active) {
-    return;
-  }
-  setProperty("active", active);
-  // A style sheet reads a dynamic property only when the widget is polished.
-  style()->unpolish(this);
-  style()->polish(this);
+  overlay::setStyleFlag(this, "active", active);
 }
 
 void ScalarPager::setStepNames(const QString& previous, const QString& next) {

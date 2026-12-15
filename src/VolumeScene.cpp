@@ -271,8 +271,8 @@ void VolumeScene::labelSlice(int axis, int index, vtkImageData* out) const {
   out->Modified();
 }
 
-void VolumeScene::setOutline(bool outline) {
-  outline_ = outline;
+void VolumeScene::setOutline(bool enabled) {
+  outline_ = enabled;
   updateLabelTable();
 }
 

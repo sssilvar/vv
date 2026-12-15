@@ -20,6 +20,7 @@
 
 class ColorBarWidget;
 class ColorPanel;
+class ColorControl;
 class CommandPalette;
 class FieldChip;
 class FieldList;
@@ -89,6 +90,7 @@ private:
   void refreshSliceViews();                  // and the 3-D view's planes
   void setupPanes(); // the scene, then a pager and label per pane and a legend per tile
   ColorBarWidget* makeLegend(size_t tile);
+  void connectColors(ColorControl* control, std::optional<size_t> tile);
   void fillLayersPanel();
   void changeVisibility(const std::vector<LayerVisibilityChange>& changes);
   void buildRail();

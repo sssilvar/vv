@@ -1,6 +1,5 @@
 #include "LayersPanel.h"
 
-#include "ColorBarWidget.h"
 #include "LucideIcon.h"
 #include "OverlayStyle.h"
 
@@ -14,12 +13,9 @@
 #include <QPoint>
 #include <QResizeEvent>
 #include <QScrollArea>
-#include <QScrollBar>
 #include <QSizePolicy>
-#include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QVariant>
 #include <algorithm>
 
 namespace {
@@ -85,16 +81,6 @@ QColor withAlpha(QColor color, int alpha) {
   return color;
 }
 
-// Repolishes on a change only, so the style sheet's [dimmed="true"] rule applies.
-void setDimmed(QWidget* widget, bool dimmed) {
-  if (widget->property("dimmed").toBool() == dimmed) {
-    return;
-  }
-  widget->setProperty("dimmed", dimmed);
-  widget->style()->unpolish(widget);
-  widget->style()->polish(widget);
-}
-
 QWidget* newRow(QWidget* parent, int height, const QString& toolTip) {
   auto* row = new QWidget(parent);
   row->setObjectName("layersRow");
@@ -144,12 +130,7 @@ LayersPanel::LayersPanel(QWidget* parent)
       eyePartial_(lucideIcon(Lucide::Eye, kIconSize, withAlpha(overlay::kIcon, 128))),
       expanded_(lucideIcon(Lucide::ChevronDown, kIconSize)),
       collapsed_(lucideIcon(Lucide::ChevronRight, kIconSize)) {
-  setObjectName("layersPanel");
-  setAttribute(Qt::WA_StyledBackground, true);
-  // A press on the panel's padding must not reach the viewport and start a rotation.
-  setAttribute(Qt::WA_NoMousePropagation, true);
-  setFocusPolicy(Qt::NoFocus);
-  setCursor(Qt::ArrowCursor);
+  overlay::setupOverlay(this, QStringLiteral("layersPanel"));
   setStyleSheet(
       overlay::panelStyleSheet(objectName()) +
       QStringLiteral(
@@ -187,13 +168,7 @@ LayersPanel::LayersPanel(QWidget* parent)
   frame->addWidget(header_);
 
   // Scrolls only when the viewport is too short for every row.
-  scroll_ = new QScrollArea(this);
-  scroll_->setObjectName("layersPanelScroll");
-  scroll_->setFrameShape(QFrame::NoFrame);
-  scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll_->setWidgetResizable(true);
-  scroll_->setFocusPolicy(Qt::NoFocus);
-  scroll_->viewport()->setAutoFillBackground(false);
+  scroll_ = overlay::panelScrollArea(this, QStringLiteral("layersPanelScroll"));
   frame->addWidget(scroll_, 1);
 
   connect(showAll_, &QToolButton::clicked, this, [this]() { apply(everything); });
@@ -400,7 +375,7 @@ void LayersPanel::refresh() {
     const bool all = static_cast<size_t>(shown) == file.parts.size();
     file.eye->setIcon(all ? eye_ : none ? eyeOff_ : eyePartial_);
     file.eye->setToolTip(eyeToolTip(!all));
-    setDimmed(file.name, none);
+    overlay::setStyleFlag(file.name, "dimmed", none);
     const int alpha = none ? kDimmedAlpha : 255;
     file.badge->setStyleSheet(overlay::identityBadgeStyle(
         withAlpha(file.identity, alpha), withAlpha(overlay::kIdentityText, alpha)));
@@ -410,7 +385,7 @@ void LayersPanel::refresh() {
       }
       part.eye->setIcon(part.visible ? eye_ : eyeOff_);
       part.eye->setToolTip(eyeToolTip(!part.visible));
-      setDimmed(part.name, !part.visible);
+      overlay::setStyleFlag(part.name, "dimmed", !part.visible);
       part.dot->setStyleSheet(
           QStringLiteral("background: %1; border-radius: %2px;")
               .arg(overlay::css(withAlpha(part.color, part.visible ? 255 : kDimmedAlpha)),
@@ -427,11 +402,7 @@ QSize LayersPanel::sizeHint() const {
 }
 
 QSize LayersPanel::fittedSize(int maxHeight) const {
-  const QSize size = sizeHint();
-  if (size.height() <= maxHeight) {
-    return size;
-  }
-  return {size.width() + scroll_->verticalScrollBar()->sizeHint().width(), std::max(1, maxHeight)};
+  return overlay::fittedPanelSize(sizeHint(), maxHeight, scroll_);
 }
 
 bool LayersPanel::eventFilter(QObject* watched, QEvent* event) {
