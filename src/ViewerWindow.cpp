@@ -5,10 +5,10 @@
 #include "CommandPalette.h"
 #include "FacetPages.h"
 #include "FieldChip.h"
-#include "FieldList.h"
 #include "KeyHints.h"
 #include "LayersPanel.h"
 #include "LucideIcon.h"
+#include "Menu.h"
 #include "Notice.h"
 #include "OutsidePress.h"
 #include "OverlayStyle.h"
@@ -43,7 +43,6 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
-#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -804,7 +803,7 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
   // Installed after VtkMouseFilter, so it sees the presses an annotation stroke takes.
   qApp->installEventFilter(new OutsidePress(
       vtkWidget_,
-      {rail_, layersPanel_, colorPanel_, stylePanel_, fieldList_, palette_},
+      {rail_, layersPanel_, colorPanel_, stylePanel_, menu_, palette_},
       [this]() {
         if (QAction* open = panels_->checkedAction()) {
           open->setChecked(false);
@@ -933,16 +932,9 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
   notice_ = new Notice(vtkWidget_);
 
   // Opened from a pane's pager. A Single pane lists plain geometry before its fields.
-  fieldList_ = new FieldList(vtkWidget_);
-  fieldList_->setVisible(false);
-  QObject::connect(fieldList_, &FieldList::pageChosen, this, [this](int index) {
-    if (listChoose_) {
-      listChoose_(index);
-    }
-  });
+  menu_ = new Menu(vtkWidget_);
   // Back to the view, so Space cycles again.
-  QObject::connect(fieldList_, &FieldList::closed, this, [this]() {
-    listAnchor_ = nullptr;
+  QObject::connect(menu_, &Menu::closed, this, [this]() {
     vtkWidget_->setFocus();
     refreshProbe();
   });
@@ -1463,7 +1455,7 @@ void ViewerWindow::setAnnotating(bool on) {
     if (const auto labels = renderer_.findField(labelField_)) {
       renderer_.reanalyzeField(*labels);
     }
-    fieldList_->dismiss(); // a map's
+    menu_->dismiss(); // a map's
     applyCompare();
   }
   annotationBar_->setVisible(on);
@@ -1768,7 +1760,7 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
     return;
 
   annotateAction_->setChecked(false);
-  fieldList_->dismiss();
+  menu_->dismiss();
   palette_->dismiss();
   unpin();
   hideProbe();
@@ -2134,20 +2126,26 @@ void ViewerWindow::setPaneSplit(size_t pane, bool split) {
 
 void ViewerWindow::showPaneMenu(size_t pane, const QPoint& globalPos) {
   setActivePane(pane);
-  auto* menu = new QMenu(this);
-  menu->setAttribute(Qt::WA_DeleteOnClose);
-  overlay::styleMenu(menu);
-  menu->addAction(splitAction_);
+  std::vector<MenuItem> items;
+  const auto add = [&items](QAction* action) {
+    SearchItem row;
+    row.text = action->text();
+    row.shortcut = action->shortcut().toString(QKeySequence::NativeText);
+    row.current = action->isChecked();
+    row.enabled = action->isEnabled();
+    items.push_back({row, [action]() { action->trigger(); }});
+  };
+  add(splitAction_);
   if (paneUi_[pane].pager) {
-    QAction* choose = menu->addAction(QStringLiteral("Choose field…"));
-    choose->setEnabled(!annotating_);
-    connect(choose, &QAction::triggered, this, [this, pane]() { openFieldList(pane); });
+    SearchItem choose;
+    choose.text = QStringLiteral("Choose field…");
+    choose.enabled = !annotating_;
+    items.push_back({choose, [this, pane]() { openFieldList(pane); }});
   }
   if (linkAction_) {
-    menu->addSeparator();
-    menu->addAction(linkAction_);
+    add(linkAction_);
   }
-  menu->popup(globalPos);
+  menu_->openAt(globalPos, std::move(items));
 }
 
 void ViewerWindow::panesChanged() {
@@ -2358,11 +2356,12 @@ void ViewerWindow::openFieldList(size_t index) {
 void ViewerWindow::openList(QWidget* anchor,
                             const std::vector<SearchItem>& items,
                             std::function<void(int)> choose) {
-  listAnchor_ = anchor;
-  listChoose_ = std::move(choose);
   hideProbe();
-  fieldList_->setAnchor(QRect(anchor->mapTo(vtkWidget_, QPoint(0, 0)), anchor->size()));
-  fieldList_->open(items);
+  std::vector<MenuItem> rows;
+  for (size_t row = 0; row < items.size(); ++row) {
+    rows.push_back({items[row], [choose, row]() { choose(static_cast<int>(row)); }});
+  }
+  menu_->open(globalRect(anchor), MenuSide::Over, std::move(rows), QStringLiteral("Search fields"));
 }
 
 void ViewerWindow::togglePalette() {
@@ -2370,13 +2369,13 @@ void ViewerWindow::togglePalette() {
     palette_->dismiss();
     return;
   }
-  fieldList_->dismiss();
+  menu_->dismiss();
   hideProbe();
   palette_->open(paletteItems());
 }
 
-std::vector<PaletteItem> ViewerWindow::paletteItems() {
-  std::vector<PaletteItem> items;
+std::vector<MenuItem> ViewerWindow::paletteItems() {
+  std::vector<MenuItem> items;
   const Pane& pane = renderer_.panes()[activePane_];
   for (int position = pane.mode == PaneMode::Single ? -1 : 0;
        !pane.fields.empty() && position < static_cast<int>(pane.fields.size());
@@ -2824,7 +2823,7 @@ void ViewerWindow::hideProbe() {
 
 void ViewerWindow::showProbe() {
   // A pinned card waits under the palette and the field list, which hid it.
-  if (palette_->isVisible() || fieldList_->isVisible()) {
+  if (palette_->isVisible() || menu_->isVisible()) {
     hideProbe();
     return;
   }
@@ -3018,7 +3017,6 @@ void ViewerWindow::layoutOverlays() {
     rail_->setGeometry(railGeometry(vtkWidget_, rail_, playbackBar_));
   }
   layoutPanes();
-  fieldList_->setGeometry(vtkWidget_->rect());
   palette_->setGeometry(vtkWidget_->rect());
   if (rail_) {
     if (annotating_) {
@@ -3057,9 +3055,6 @@ void ViewerWindow::layoutOverlays() {
   }
   // After the annotation bar, which they go under.
   layoutCompareOverlays();
-  if (listAnchor_) {
-    fieldList_->setAnchor(QRect(listAnchor_->mapTo(vtkWidget_, QPoint(0, 0)), listAnchor_->size()));
-  }
   notice_->setGeometry(noticeGeometry(vtkWidget_, notice_, annotationBar_));
   stackOverlays();
 }
@@ -3142,6 +3137,6 @@ void ViewerWindow::stackOverlays() {
                           colorPanel_,
                           stylePanel_,
                           annotationBar_,
-                          fieldList_,
+                          menu_,
                           palette_});
 }

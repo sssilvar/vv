@@ -1,15 +1,14 @@
 #include "ColorBarWidget.h"
 
 #include "Colormaps.h"
+#include "Menu.h"
 #include "OverlayStyle.h"
 
-#include <QActionGroup>
 #include <QDoubleValidator>
 #include <QFontMetricsF>
 #include <QHelpEvent>
 #include <QLinearGradient>
 #include <QLocale>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
@@ -884,48 +883,41 @@ void ColorBarWidget::paintEvent(QPaintEvent*) {
 }
 
 void ColorBarWidget::showOverflowMenu(const CategoryLayout& layout, const QPoint& globalPos) {
-  QMenu menu(this);
-  overlay::styleMenu(&menu);
+  std::vector<MenuItem> hidden;
   for (size_t i = 0; i < catEntries_.size(); ++i) {
     if (layout.entries[i].isEmpty()) {
-      const auto& [label, color] = catEntries_[i];
-      QAction* action = menu.addAction(paletteIcon({color}, QSize(14, 14)), label);
-      action->setData(static_cast<int>(i));
+      SearchItem row;
+      row.text = catEntries_[i].first;
+      row.icon = paletteIcon({catEntries_[i].second}, QSize(14, 14));
+      hidden.push_back({row, [this, entry = static_cast<int>(i), globalPos]() {
+                          showCategoryMenu(entry, globalPos);
+                        }});
     }
   }
-  if (QAction* chosen = menu.exec(globalPos)) {
-    showCategoryMenu(chosen->data().toInt(), globalPos);
-  }
+  Menu::of(this)->openAt(globalPos, std::move(hidden));
 }
 
 void ColorBarWidget::showColormapMenu(const QPoint& globalPos) {
-  QMenu menu(this);
-  overlay::styleMenu(&menu);
-  QActionGroup choices(&menu);
-  QMenu* section = nullptr;
-  const auto& maps = colormaps();
-  for (size_t index = 0; index < maps.size(); ++index) {
-    const auto& map = maps[index];
-    if (index == 0 || map.group != maps[index - 1].group) {
-      section = menu.addMenu(colormapGroupName(map.group));
-      overlay::styleMenu(section);
-    }
-    QAction* action = section->addAction(overlay::fromView(map.label));
-    action->setCheckable(true);
-    choices.addAction(action);
-    action->setChecked(&map == colormap_.map);
-    connect(action, &QAction::triggered, this, [this, id = map.id]() {
-      emit colormapChosen(overlay::fromView(id), colormap_.reversed);
-    });
+  std::vector<MenuItem> items;
+  for (const Colormap& map : colormaps()) {
+    SearchItem row;
+    row.text = overlay::fromView(map.label);
+    row.group = colormapGroupName(map.group);
+    row.icon = colormapIcon(map, colormap_.reversed, QSize(16, 16));
+    row.current = &map == colormap_.map;
+    items.push_back({row, [this, id = map.id]() {
+                       emit colormapChosen(overlay::fromView(id), colormap_.reversed);
+                     }});
   }
-  menu.addSeparator();
-  QAction* reverse = menu.addAction(QStringLiteral("Reverse"));
-  reverse->setCheckable(true);
-  reverse->setChecked(colormap_.reversed);
-  connect(reverse, &QAction::triggered, this, [this](bool checked) {
-    emit colormapChosen(overlay::fromView(colormap_.map->id), checked);
-  });
-  menu.exec(globalPos);
+  // Last, so the menu opens on the colormap shown.
+  SearchItem reverse;
+  reverse.text = QStringLiteral("Reverse");
+  reverse.group = QStringLiteral("Order");
+  reverse.current = colormap_.reversed;
+  items.push_back({reverse, [this]() {
+                     emit colormapChosen(overlay::fromView(colormap_.map->id), !colormap_.reversed);
+                   }});
+  Menu::of(this)->openAt(globalPos, std::move(items), QStringLiteral("Search colormaps"));
 }
 
 bool ColorBarWidget::event(QEvent* ev) {

@@ -5,9 +5,10 @@
 #include "CommandPalette.h"
 #include "FacetPages.h"
 #include "FieldChip.h"
-#include "FieldList.h"
 #include "LayersPanel.h"
 #include "LucideIcon.h"
+#include "Menu.h"
+#include "MenuTesting.h"
 #include "Notice.h"
 #include "OutsidePress.h"
 #include "OverlayStyle.h"
@@ -95,8 +96,8 @@ private:
     legend.setRange(0.0, 100.0);
     legend.setClipRange(0.0, 100.0);
     legend.resize(legend.sizeHint());
-    legend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&legend));
+    legend.window()->show();
+    QVERIFY(QTest::qWaitForWindowExposed(legend.window()));
   }
 
   // a.vtk, b.vtk with Part 1 to 3, then c.vtk.
@@ -128,25 +129,38 @@ private:
     return item;
   }
 
-  // Over a view with an Esc shortcut that takes click focus, as the window's does.
-  static void openFieldList(QWidget& view, FieldList& list) {
+  // The field list over a view with an Esc shortcut that takes click focus, as the
+  // window's does, opened from anchor, in the view's coordinates. chosen takes the index
+  // of each row picked.
+  static void openFieldList(QWidget& view,
+                            Menu& menu,
+                            std::vector<int>& chosen,
+                            const QRect& anchor = QRect(60, 540, 360, 48)) {
     view.resize(480, 600);
     view.setFocusPolicy(Qt::StrongFocus);
-    auto* escape = new QAction(&view);
-    escape->setObjectName("viewEscape");
-    escape->setShortcut(QKeySequence(Qt::Key_Escape));
-    view.addAction(escape);
-    list.setGeometry(view.rect());
-    list.setAnchor(QRect(60, 540, 360, 48));
+    if (!view.findChild<QAction*>(QStringLiteral("viewEscape"))) {
+      auto* escape = new QAction(&view);
+      escape->setObjectName("viewEscape");
+      escape->setShortcut(QKeySequence(Qt::Key_Escape));
+      view.addAction(escape);
+    }
     view.show();
     QVERIFY(QTest::qWaitForWindowActive(&view));
-    list.open(
-        {page(QStringLiteral("Geometry"), QStringLiteral("Part colors"), false),
-         page(QStringLiteral("lat"), QStringLiteral("Points · continuous"), true),
-         page(QStringLiteral("phase"), QStringLiteral("Points · cyclic"), false),
-         page(QStringLiteral("af_sources (cells)"), QStringLiteral("Cells · 3 categories"), false),
-         page(QStringLiteral("LAT_smoothed"), QStringLiteral("Points · continuous"), false)});
-    QVERIFY(list.findChild<QLineEdit*>()->hasFocus());
+    const SearchItem pages[] = {
+        page(QStringLiteral("Geometry"), QStringLiteral("Part colors"), false),
+        page(QStringLiteral("lat"), QStringLiteral("Points · continuous"), true),
+        page(QStringLiteral("phase"), QStringLiteral("Points · cyclic"), false),
+        page(QStringLiteral("af_sources (cells)"), QStringLiteral("Cells · 3 categories"), false),
+        page(QStringLiteral("LAT_smoothed"), QStringLiteral("Points · continuous"), false)};
+    std::vector<MenuItem> items;
+    for (int index = 0; index < static_cast<int>(std::size(pages)); ++index) {
+      items.push_back({pages[index], [&chosen, index]() { chosen.push_back(index); }});
+    }
+    menu.open(QRect(view.mapToGlobal(anchor.topLeft()), anchor.size()),
+              MenuSide::Over,
+              std::move(items),
+              QStringLiteral("Search fields"));
+    QVERIFY(menu.findChild<QLineEdit*>()->hasFocus());
   }
 
   static QStringList shownRows(const QWidget& list) {
@@ -162,7 +176,7 @@ private:
 
   // Fields lat and conduction, colormaps Viridis and Coolwarm, then commands Layers, Color,
   // which is disabled, and Reset view; runs[i] counts the runs of the i-th.
-  static std::vector<PaletteItem> paletteItems(std::vector<int>& runs) {
+  static std::vector<MenuItem> paletteItems(std::vector<int>& runs) {
     struct Row {
       const char* group;
       const char* text;
@@ -176,9 +190,9 @@ private:
                         {"Commands", "Color", false},
                         {"Commands", "Reset view", true}};
     runs.assign(std::size(rows), 0);
-    std::vector<PaletteItem> items;
+    std::vector<MenuItem> items;
     for (size_t index = 0; index < std::size(rows); ++index) {
-      PaletteItem item;
+      MenuItem item;
       item.row.group = QString::fromLatin1(rows[index].group);
       item.row.text = QString::fromLatin1(rows[index].text);
       item.row.enabled = rows[index].enabled;
@@ -189,7 +203,7 @@ private:
   }
 
   // Over a view that takes click focus, as the window's does.
-  static void openPalette(QWidget& view, CommandPalette& palette, std::vector<PaletteItem> items) {
+  static void openPalette(QWidget& view, CommandPalette& palette, std::vector<MenuItem> items) {
     view.resize(700, 600);
     view.setFocusPolicy(Qt::StrongFocus);
     palette.setGeometry(view.rect());
@@ -679,118 +693,63 @@ private slots:
   }
 
   void legendGradientChoosesColormap() {
-    ColorBarWidget legend;
+    QWidget view;
+    view.resize(900, 700);
+    ColorBarWidget legend(&view);
     showLegend(legend);
     QSignalSpy chosen(&legend, &ColorBarWidget::colormapChosen);
     QSignalSpy clipped(&legend, &ColorBarWidget::clipRangeChanged);
-    QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, []() {
-      if (QWidget* popup = QApplication::activePopupWidget()) {
-        popup->close();
-      }
-    });
-    guard.start(2000);
     for (const QSize panel : {QSize(1200, 800), QSize(300, 240), QSize(200, 120)}) {
       legend.resize(legend.fitPanel(panel, 8));
-      QTimer::singleShot(0, &legend, []() {
-        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-        if (!menu) {
-          return;
-        }
-        for (QAction* section : menu->actions()) {
-          if (!section->menu()) {
-            continue;
-          }
-          for (QAction* action : section->menu()->actions()) {
-            if (action->text() == QStringLiteral("Viridis")) {
-              action->trigger();
-              menu->close();
-              return;
-            }
-          }
-        }
-      });
       QTest::mouseClick(
           &legend, Qt::LeftButton, Qt::NoModifier, legend.barRect().center().toPoint());
+      QVERIFY(chooseMenuRow(&legend, QStringLiteral("Viridis")));
     }
     QCOMPARE(chosen.count(), 3);
     QCOMPARE(chosen.last().at(0).toString(), QStringLiteral("viridis"));
     QVERIFY(!chosen.last().at(1).toBool());
     legend.setColormap({findColormap("viridis"), false});
-    QTimer::singleShot(0, &legend, []() {
-      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-      if (!menu) {
-        return;
-      }
-      for (QAction* action : menu->actions()) {
-        if (action->text() == QStringLiteral("Reverse")) {
-          menu->setActiveAction(action);
-          QTest::keyClick(menu, Qt::Key_Return);
-        }
-      }
-    });
     QContextMenuEvent context(
         QContextMenuEvent::Mouse, QPoint(5, 5), legend.mapToGlobal(QPoint(5, 5)));
     QApplication::sendEvent(&legend, &context);
+    QVERIFY(chooseMenuRow(&legend, QStringLiteral("Reverse")));
     QCOMPARE(chosen.count(), 4);
     QCOMPARE(chosen.last().at(0).toString(), QStringLiteral("viridis"));
     QVERIFY(chosen.last().at(1).toBool());
     QVERIFY(clipped.isEmpty());
   }
 
-  void legendColormapMenuKeyboardNavigation() {
-    ColorBarWidget legend;
+  void legendColormapMenuTakesKeys() {
+    QWidget view;
+    view.resize(900, 700);
+    ColorBarWidget legend(&view);
     showLegend(legend);
     legend.setColormap({findColormap("magma"), true});
     QSignalSpy chosen(&legend, &ColorBarWidget::colormapChosen);
-    QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, []() {
-      for (QWidget* widget : QApplication::topLevelWidgets()) {
-        if (auto* menu = qobject_cast<QMenu*>(widget)) {
-          menu->close();
-        }
-      }
-    });
-    guard.start(2000);
-    // Qt 5's singleShotImpl owns this functor; Clang 14 cannot see the handoff.
-    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
-    QTimer::singleShot(0, &legend, []() {
-      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-      QVERIFY(menu);
-      QTest::keyClick(menu, Qt::Key_Down);
-      QCOMPARE(menu->activeAction(), menu->actions().front());
-      QTest::keyClick(menu, Qt::Key_Right);
-      QMenu* submenu = menu->actions().front()->menu();
-      QTRY_VERIFY_WITH_TIMEOUT(submenu->isVisible(), 500);
-      QVERIFY(submenu->actions().at(2)->isChecked());
-      QVERIFY(submenu->actions().at(2)->actionGroup());
-      QVERIFY(submenu->actions().at(2)->actionGroup()->isExclusive());
-      QTest::keyClick(submenu, Qt::Key_Home);
-      QTest::keyClick(submenu, Qt::Key_Down);
-      QCOMPARE(submenu->activeAction()->text(), QStringLiteral("Viridis"));
-      QTest::keyClick(submenu, Qt::Key_Return);
-    });
-    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, legend.barRect().center().toPoint());
+    const QPoint bar = legend.barRect().center().toPoint();
 
+    // It opens on the colormap shown, under its group; typing narrows the rows.
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, bar);
+    QListWidget* rows = menuRows(&legend);
+    QVERIFY(rows);
+    QCOMPARE(rows->currentItem()->text(), QStringLiteral("Magma"));
+    QVERIFY(menuTexts(&legend).contains(QStringLiteral("Diverging")));
+    auto* search = view.findChild<QLineEdit*>(QStringLiteral("searchListField"));
+    QVERIFY(search && search->isVisible());
+    QTest::keyClicks(search, QStringLiteral("vir"));
+    QCOMPARE(menuTexts(&legend),
+             QStringList({QStringLiteral("Sequential"), QStringLiteral("Viridis")}));
+    QTest::keyClick(search, Qt::Key_Return);
     QCOMPARE(chosen.count(), 1);
     QCOMPARE(chosen.front().at(0).toString(), QStringLiteral("viridis"));
     QVERIFY(chosen.front().at(1).toBool());
+    QVERIFY(!menuRows(&legend));
 
     chosen.clear();
-    QTimer::singleShot(0, &legend, []() {
-      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-      QVERIFY(menu);
-      QTest::keyClick(menu, Qt::Key_Down);
-      QTest::keyClick(menu, Qt::Key_Right);
-      QMenu* submenu = menu->actions().front()->menu();
-      QTRY_VERIFY_WITH_TIMEOUT(submenu->isVisible(), 500);
-      QTest::keyClick(submenu, Qt::Key_Escape);
-      QVERIFY(!submenu->isVisible());
-      QVERIFY(menu->isVisible());
-      QTest::keyClick(menu, Qt::Key_Escape);
-    });
-    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, legend.barRect().center().toPoint());
-
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, bar);
+    QVERIFY(menuRows(&legend));
+    QTest::keyClick(search, Qt::Key_Escape);
+    QVERIFY(!menuRows(&legend));
     QVERIFY(chosen.isEmpty());
   }
 
@@ -943,49 +902,28 @@ private slots:
             [&recolored](int entry, const std::optional<QColor>& color) {
               recolored.emplace_back(entry, color);
             });
-    // Closes a menu left open, so a regression fails instead of waiting in QMenu::exec.
-    QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, []() {
-      if (QWidget* popup = QApplication::activePopupWidget()) {
-        popup->close();
-      }
-    });
-    guard.start(2000);
     QAbstractButton* second = buttonNamed(panel, QStringLiteral("Color of 2"));
     QVERIFY(second);
     QAbstractButton* missing = buttonNamed(panel, QStringLiteral("Color of NaN / No value"));
     QVERIFY(missing);
     QCOMPARE(missing->text(), QStringLiteral("NaN / No value"));
     QVERIFY(!missing->geometry().intersects(second->geometry()));
-    QTimer::singleShot(0, &panel, []() {
-      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-      if (!menu) {
-        return;
-      }
-      for (QAction* action : menu->actions()) {
-        if (action->text() == QStringLiteral("Reset to default")) {
-          menu->setActiveAction(action);
-          QTest::keyClick(menu, Qt::Key_Return);
-        }
-      }
-    });
     QTest::mouseClick(second, Qt::LeftButton);
+    QVERIFY(chooseMenuRow(&panel, QStringLiteral("Reset to default")));
     QVERIFY(recolored.size() == 1);
     QCOMPARE(recolored.back().first, 1);
     QVERIFY(!recolored.back().second);
 
-    QTimer::singleShot(0, &panel, []() {
-      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-      if (!menu) {
-        return;
-      }
-      for (QToolButton* swatch : menu->findChildren<QToolButton*>()) {
-        if (swatch->toolTip() == QStringLiteral("#ff00ff")) {
-          swatch->click();
-        }
-      }
-    });
     QTest::mouseClick(missing, Qt::LeftButton);
+    QVERIFY(menuRows(&panel));
+    const auto* menu = panel.window()->findChild<QWidget*>(QStringLiteral("menu"));
+    // Not the swatches of the menu before, which is deleted once events run again.
+    for (QToolButton* swatch : menu->findChildren<QToolButton*>()) {
+      if (swatch->isVisible() && swatch->toolTip() == QStringLiteral("#ff00ff")) {
+        swatch->click();
+      }
+    }
+    QVERIFY(!menuRows(&panel));
     QVERIFY(recolored.size() == 2);
     QCOMPARE(recolored.back().first, 3);
     QVERIFY(recolored.back().second == QColor(Qt::magenta));
@@ -1665,8 +1603,9 @@ private slots:
 
   void fieldListFilters() {
     QWidget view;
-    FieldList list(&view);
-    openFieldList(view, list);
+    Menu list(&view);
+    std::vector<int> chosen;
+    openFieldList(view, list, chosen);
     auto* search = list.findChild<QLineEdit*>();
     auto* empty = list.findChild<QLabel*>(QStringLiteral("searchListEmpty"));
     QVERIFY(search && empty);
@@ -1684,61 +1623,54 @@ private slots:
   // Opened from a chip near the top of the view, the card drops below it.
   void fieldListOpensBelowATopAnchor() {
     QWidget view;
-    FieldList list(&view);
-    openFieldList(view, list);
-    auto* card = list.findChild<QWidget*>(QStringLiteral("fieldListCard"));
+    Menu list(&view);
+    std::vector<int> chosen;
+    openFieldList(view, list, chosen);
+    auto* card = list.findChild<QWidget*>(QStringLiteral("menuCard"));
     QVERIFY(card);
     QVERIFY(card->geometry().bottom() < 540);
 
     const QRect chip(300, 40, 120, 28);
-    list.setAnchor(chip);
+    openFieldList(view, list, chosen, chip);
     QVERIFY(card->geometry().top() > chip.bottom());
     QVERIFY(card->geometry().bottom() < view.height());
   }
 
   void fieldListReturnPicksHighlighted() {
     QWidget view;
-    FieldList list(&view);
-    openFieldList(view, list);
-    QSignalSpy chosen(&list, &FieldList::pageChosen);
+    Menu list(&view);
+    std::vector<int> chosen;
+    openFieldList(view, list, chosen);
     auto* search = list.findChild<QLineEdit*>();
     QVERIFY(search);
 
     // With nothing typed, the shown page is highlighted.
     QTest::keyClick(search, Qt::Key_Return);
-    QCOMPARE(chosen.count(), 1);
-    QCOMPARE(chosen.last().at(0).toInt(), 1);
+    QCOMPARE(chosen, std::vector<int>({1}));
     QVERIFY(list.isHidden());
 
     // Down steps over the rows the search hides.
-    list.open({page(QStringLiteral("Geometry"), QString(), true),
-               page(QStringLiteral("lat"), QString(), false),
-               page(QStringLiteral("phase"), QString(), false),
-               page(QStringLiteral("lat_smoothed"), QString(), false)});
+    openFieldList(view, list, chosen);
     QTest::keyClicks(search, QStringLiteral("lat"));
     QTest::keyClick(search, Qt::Key_Down);
-    QTest::keyClick(search, Qt::Key_Down);
     QTest::keyClick(search, Qt::Key_Return);
-    QCOMPARE(chosen.count(), 2);
-    QCOMPARE(chosen.last().at(0).toInt(), 3);
+    QCOMPARE(chosen, std::vector<int>({1, 4}));
 
-    list.open({page(QStringLiteral("Geometry"), QString(), true),
-               page(QStringLiteral("lat"), QString(), false)});
+    openFieldList(view, list, chosen);
     auto* rows = list.findChild<QListWidget*>();
     QTest::mouseClick(rows->viewport(),
                       Qt::LeftButton,
                       Qt::NoModifier,
-                      rows->visualItemRect(rows->item(1)).center());
-    QCOMPARE(chosen.count(), 3);
-    QCOMPARE(chosen.last().at(0).toInt(), 1);
+                      rows->visualItemRect(rows->item(2)).center());
+    QCOMPARE(chosen, std::vector<int>({1, 4, 2}));
   }
 
-  void fieldListEscEmitsNothing() {
+  void fieldListEscRunsNothing() {
     QWidget view;
-    FieldList list(&view);
-    openFieldList(view, list);
-    QSignalSpy chosen(&list, &FieldList::pageChosen);
-    QSignalSpy closed(&list, &FieldList::closed);
+    Menu list(&view);
+    std::vector<int> chosen;
+    openFieldList(view, list, chosen);
+    QSignalSpy closed(&list, &Menu::closed);
     QSignalSpy viewEscape(view.findChild<QAction*>(QStringLiteral("viewEscape")),
                           &QAction::triggered);
     auto* search = list.findChild<QLineEdit*>();
@@ -1746,7 +1678,7 @@ private slots:
 
     QTest::keyClicks(search, QStringLiteral("lat"));
     QTest::keyClick(search, Qt::Key_Escape);
-    QCOMPARE(chosen.count(), 0);
+    QVERIFY(chosen.empty());
     QCOMPARE(closed.count(), 1);
     QVERIFY(list.isHidden());
     // The list's Esc, not the window's.
@@ -1756,16 +1688,105 @@ private slots:
   // A press on the card's padding goes to no row: the view must not take the focus.
   void fieldListKeepsFocus() {
     QWidget view;
-    FieldList list(&view);
-    openFieldList(view, list);
+    Menu list(&view);
+    std::vector<int> chosen;
+    openFieldList(view, list, chosen);
     auto* search = list.findChild<QLineEdit*>();
-    auto* card = list.findChild<QWidget*>(QStringLiteral("fieldListCard"));
+    auto* card = list.findChild<QWidget*>(QStringLiteral("menuCard"));
     QVERIFY(search);
     QVERIFY(card);
 
     QTest::mouseClick(card, Qt::LeftButton, Qt::NoModifier, QPoint(card->width() / 2, 1));
     QVERIFY(search->hasFocus());
     QVERIFY(list.isVisible());
+  }
+
+  void menuKeepsTabAndWindowShortcuts() {
+    QWidget view;
+    view.resize(480, 600);
+    view.setFocusPolicy(Qt::StrongFocus);
+    QAction remove(&view);
+    remove.setShortcut(QKeySequence(Qt::Key_Delete));
+    view.addAction(&remove);
+    QSignalSpy removed(&remove, &QAction::triggered);
+    Menu menu(&view);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    MenuItem item;
+    item.row.text = QStringLiteral("Rename");
+    for (const auto& search : {QString(), QStringLiteral("Search")}) {
+      menu.openAt(view.mapToGlobal(QPoint(40, 40)), {item}, search);
+      for (auto key : {Qt::Key_Tab, Qt::Key_Backtab}) {
+        QTest::keyClick(view.focusWidget(), key);
+        QTest::keyClick(view.focusWidget(), Qt::Key_Delete);
+        QCOMPARE(removed.count(), 0);
+        QVERIFY(menu.isAncestorOf(view.focusWidget()));
+        QVERIFY(menu.isVisible());
+      }
+      QTest::keyClick(view.focusWidget(), Qt::Key_Escape);
+      QVERIFY(menu.isHidden());
+    }
+    view.setFocus();
+    QTest::keyClick(&view, Qt::Key_Delete);
+    QCOMPARE(removed.count(), 1);
+  }
+
+  // Without a search field the rows take the keys; the card opens at the pointer, or left
+  // of it where the view ends, and a second level opens from a row.
+  void menuWithoutSearchTakesKeys() {
+    QWidget view;
+    view.resize(480, 600);
+    QAction remove(&view);
+    remove.setShortcut(QKeySequence(Qt::Key_Delete));
+    view.addAction(&remove);
+    QSignalSpy removed(&remove, &QAction::triggered);
+    QWidget child(&view);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    Menu* menu = Menu::of(&child);
+    QCOMPARE(menu->parentWidget(), &view);
+    QCOMPARE(Menu::of(&child), menu);
+    QStringList ran;
+    const auto item = [&ran](const QString& text, bool enabled = true) {
+      MenuItem row;
+      row.row.text = text;
+      row.row.enabled = enabled;
+      row.run = [&ran, text]() { ran << text; };
+      return row;
+    };
+    MenuItem more = item(QStringLiteral("More"));
+    more.run = [&]() {
+      menu->openAt(view.mapToGlobal(QPoint(40, 40)), {item(QStringLiteral("Inner"))});
+    };
+    const auto open = [&](const QPoint& at) {
+      menu->openAt(view.mapToGlobal(at),
+                   {item(QStringLiteral("Rename")), item(QStringLiteral("Remove"), false), more});
+    };
+    open(QPoint(40, 40));
+    auto* card = menu->findChild<QWidget*>(QStringLiteral("menuCard"));
+    auto* rows = menu->findChild<QListWidget*>();
+    QVERIFY(menu->findChild<QLineEdit*>()->isHidden());
+    QVERIFY(rows->hasFocus());
+    QCOMPARE(card->geometry().topLeft(), QPoint(40, 40));
+    QVERIFY(card->width() < 200);
+    QTest::keyClick(rows, Qt::Key_Delete);
+    QCOMPARE(removed.count(), 0);
+
+    // Down skips the row that cannot be chosen; its run opens the second level.
+    QTest::keyClick(rows, Qt::Key_Down);
+    QTest::keyClick(rows, Qt::Key_Return);
+    QVERIFY(ran.isEmpty());
+    QCOMPARE(menuTexts(&view), QStringList({QStringLiteral("Inner")}));
+    QTest::keyClick(rows, Qt::Key_Return);
+    QCOMPARE(ran, QStringList({QStringLiteral("Inner")}));
+    QVERIFY(menu->isHidden());
+
+    open(QPoint(470, 590));
+    QVERIFY(view.rect().contains(card->geometry()));
+    QVERIFY(card->geometry().right() < 470);
+    view.resize(500, 600);
+    QVERIFY(menu->isHidden());
+    QCOMPARE(menu->size(), view.size());
   }
 
   void paletteKeepsFocus() {
@@ -1778,6 +1799,11 @@ private slots:
     auto* card = palette.findChild<QWidget*>(QStringLiteral("commandPaletteCard"));
     QVERIFY(search);
     QVERIFY(rows && card);
+
+    QTest::keyClick(search, Qt::Key_Tab);
+    QVERIFY(search->hasFocus());
+    QTest::keyClick(search, Qt::Key_Backtab);
+    QVERIFY(search->hasFocus());
 
     // A group header, a disabled row, then the footer.
     for (const QString& row : {QStringLiteral("Commands"), QStringLiteral("Color")}) {
@@ -1984,10 +2010,9 @@ private slots:
     QCOMPARE(loop.last().at(0).toBool(), false);
     QVERIFY(!bar.loopEnabled());
 
-    auto* menu = bar.findChild<QMenu*>();
-    QVERIFY(menu);
-    QVERIFY(menu->actions().size() == 5);
-    menu->actions().at(2)->trigger();
+    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Playback speed")), Qt::LeftButton);
+    QCOMPARE(menuTexts(&bar).size(), 5);
+    QVERIFY(chooseMenuRow(&bar, QStringLiteral("4×")));
     QCOMPARE(speed.count(), 1);
     QCOMPARE(speed.last().at(0).toDouble(), 4.0);
     QCOMPARE(bar.speedMultiplier(), 4.0);

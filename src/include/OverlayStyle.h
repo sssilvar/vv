@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QString>
+#include <QWidget>
 #include <array>
 #include <cstddef>
 #include <initializer_list>
@@ -14,7 +15,6 @@ class QMouseEvent;
 class QPointF;
 class QScrollArea;
 class QSize;
-class QWidget;
 
 QPointF mouseLocalPos(const QMouseEvent* ev);
 
@@ -76,6 +76,15 @@ inline QString formatValue(double value) {
 }
 
 void setupOverlay(QWidget* widget, const QString& name);
+
+/// An in-view card. Tab and Backtab stay on the card, away from the underlying view.
+class Popup : public QWidget {
+protected:
+  Popup(QWidget* parent, const QString& name);
+  bool focusNextPrevChild(bool next) override;
+  QWidget* card_;
+};
+
 void setStyleFlag(QWidget* widget, const char* name, bool value);
 QScrollArea* panelScrollArea(QWidget* parent, const QString& name);
 QSize fittedPanelSize(const QSize& size, int maxHeight, const QScrollArea* scroll);

@@ -24,17 +24,21 @@ KeyHints::KeyHints(const std::vector<KeyHint>& hints, QWidget* parent) : QWidget
 
   auto* row = new QHBoxLayout(this);
   row->setContentsMargins(12, 6, 12, 6);
+  addTo(row, hints);
+}
+
+void KeyHints::addTo(QHBoxLayout* row, const std::vector<KeyHint>& hints) {
   row->setSpacing(4);
   for (size_t i = 0; i < hints.size(); ++i) {
     if (i > 0) {
       row->addSpacing(12);
     }
     for (const QString& key : hints[i].keys) {
-      auto* cap = new QLabel(key, this);
+      auto* cap = new QLabel(key);
       cap->setObjectName("keyCap");
       row->addWidget(cap);
     }
     row->addSpacing(2);
-    row->addWidget(new QLabel(hints[i].action, this));
+    row->addWidget(new QLabel(hints[i].action));
   }
 }
