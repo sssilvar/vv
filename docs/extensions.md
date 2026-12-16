@@ -4,9 +4,9 @@ A **transform** runs on a mesh already open in vv. A **reader** opens a file tha
 
 ## Install and remove
 
-Open the command palette with **Ctrl+K** (**Cmd+K** on macOS) and choose **Manage extensions…**. Browse to the extension folder or paste a Git URL. If the manifest is inside a repository subdirectory, enter its relative path. Select **Install**. You can close the dialog while the installation runs and reopen it to check progress.
+Open the command palette with **Ctrl+K** (**Cmd+K** on macOS) and choose **Manage extensions…**. Browse to the extension folder or paste a Git URL. If the manifest is inside a repository subdirectory, enter its relative path. Select **Install**. You can close the card while the installation runs and reopen it to check progress.
 
-To uninstall, choose an installed name, select **Remove…** and confirm. This deletes the installed copy, including any files added to it. The original source folder and open mesh stay intact. Changes appear in the command palette immediately. Readers apply the next time you open a matching file.
+To uninstall, click **Remove** beside the installed extension and confirm. This deletes the installed copy, including any files added to it. The original source folder and open mesh stay intact. Changes appear in the command palette immediately. Readers apply the next time you open a matching file.
 
 ### From the terminal
 
@@ -29,7 +29,7 @@ In the viewer, press **Ctrl+K** (**Cmd+K** on macOS) and choose **Run extension:
 
 Choose **Show** to color each face by `normal_z`, the signed Z component of its unit normal. A value of +1 points along the mesh's positive Z axis, 0 is perpendicular to it and −1 points along negative Z. The sign follows the face's vertex order. Press **V** to cycle through the full point and face vectors. The example leaves the original shading normals in place. It extracts the boundary of a volume mesh and triangulates surfaces with triangle strips.
 
-Results appear in the current window. Choose **Cancel** to leave the view unchanged. If an output scalar already exists, choose **Add as normal_z-2** to keep both or **Replace normal_z** to update it. vv selects the next free suffix and displays the computed scalar immediately.
+Results appear in the current window. Choose **Cancel** to leave the view unchanged. If an output scalar already exists, choose **Keep both** to add the result with the next free suffix, such as `normal_z-2`, or **Replace** to update the existing scalar. vv displays the computed scalar immediately.
 
 The result stays in memory. Save with **Ctrl+S** (**Cmd+S** on macOS) or decide when closing. The first save asks for a destination. Running a transform on a time series pauses playback and uses all fields from the current frame. Accepting the result replaces playback with a static mesh.
 

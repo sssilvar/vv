@@ -1,17 +1,16 @@
 #include "ExtensionMenu.h"
 
+#include "OverlayStyle.h"
+#include "Question.h"
+
 #include <QAction>
-#include <QComboBox>
 #include <QCoreApplication>
-#include <QDialog>
-#include <QDialogButtonBox>
 #include <QEventLoopLocker>
 #include <QFileDialog>
-#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
-#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -20,71 +19,69 @@
 
 namespace {
 
-class ExtensionDialog : public QDialog {
+class ExtensionSheet : public Sheet {
 public:
-  ExtensionDialog(QMainWindow& window, std::function<void(bool)> refresh)
-      : QDialog(&window), refresh_(std::move(refresh)) {
-    setWindowTitle("Extensions");
-    connect(this, &QDialog::finished, &window, &QWidget::activateWindow);
-    auto* layout = new QVBoxLayout(this);
-    auto* grid = new QGridLayout(&fields_);
-    grid->setContentsMargins(0, 0, 0, 0);
-    grid->setColumnStretch(0, 1);
-    layout->addWidget(&fields_);
+  ExtensionSheet(QMainWindow& window, std::function<void(bool)> refresh)
+      : Sheet(&window, QStringLiteral("extensions")), refresh_(std::move(refresh)) {
+    auto* title = new QLabel(QStringLiteral("Extensions"));
+    title->setObjectName("sheetTitle");
+    body()->addWidget(title);
+    fields_ = new QWidget;
+    body()->addWidget(fields_);
+    auto* fields = new QVBoxLayout(fields_);
+    fields->setContentsMargins(0, 4, 0, 0);
+    fields->setSpacing(8);
+    installed_ = new QVBoxLayout;
+    installed_->setSpacing(2);
+    fields->addLayout(installed_);
 
-    installed_.setObjectName("installedExtensions");
-    installed_.setAccessibleName("Installed extensions");
-    installed_.setMinimumContentsLength(28);
-    installed_.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    grid->addWidget(&installed_, 0, 0);
-    remove_.setObjectName("removeExtension");
-    grid->addWidget(&remove_, 0, 1);
-    source_.setObjectName("extensionSource");
-    source_.setPlaceholderText("Git URL or local folder");
-    source_.setAccessibleName("Extension source");
-    grid->addWidget(&source_, 1, 0);
-    auto* browse = new QPushButton("Browse…");
-    grid->addWidget(browse, 1, 1);
-    folder_.setObjectName("extensionSubdirectory");
-    folder_.setPlaceholderText("Subdirectory (optional)");
-    folder_.setAccessibleName("Subdirectory");
-    grid->addWidget(&folder_, 2, 0);
-    grid->addWidget(&install_, 2, 1);
-    auto* trust = new QLabel("Install only extensions you trust. They run with your permissions.");
+    auto* source = new QHBoxLayout;
+    source->setSpacing(8);
+    source_ = new QLineEdit(fields_);
+    source_->setObjectName("extensionSource");
+    source_->setPlaceholderText(QStringLiteral("Git URL or local folder"));
+    source_->setAccessibleName(QStringLiteral("Extension source"));
+    source->addWidget(source_, 1);
+    QPushButton* browse = button(QStringLiteral("Browse…"));
+    source->addWidget(browse);
+    fields->addLayout(source);
+    folder_ = new QLineEdit(fields_);
+    folder_->setObjectName("extensionSubdirectory");
+    folder_->setPlaceholderText(QStringLiteral("Subdirectory (optional)"));
+    folder_->setAccessibleName(QStringLiteral("Subdirectory"));
+    fields->addWidget(folder_);
+
+    auto* trust = new QLabel(
+        QStringLiteral("Install only extensions you trust. They run with your permissions."));
     trust->setWordWrap(true);
-    layout->addWidget(trust);
-    status_.setTextFormat(Qt::PlainText);
-    status_.setWordWrap(true);
-    status_.hide();
-    layout->addWidget(&status_);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    body()->addWidget(trust);
+    status_ = new QLabel;
+    status_->setTextFormat(Qt::PlainText);
+    status_->setWordWrap(true);
+    status_->hide();
+    body()->addWidget(status_);
+    answers()->addStretch(1);
+    close_ = button(QStringLiteral("Close"));
+    answers()->addWidget(close_);
+    install_ = button(QStringLiteral("Install"), true);
+    install_->setEnabled(false);
+    answers()->addWidget(install_);
+    setDefault(install_);
+    hide();
+
+    connect(close_, &QPushButton::clicked, this, [this]() { dismiss(); });
     connect(browse, &QPushButton::clicked, this, [this]() {
       const auto path = QFileDialog::getExistingDirectory(this, "Choose an extension folder");
       if (!path.isEmpty()) {
-        source_.setText(path);
-        folder_.clear();
+        source_->setText(path);
+        folder_->clear();
       }
     });
-    install_.setDefault(true);
-    install_.setEnabled(false);
-    connect(&source_, &QLineEdit::textChanged, this, [this](const QString& text) {
-      install_.setEnabled(!text.trimmed().isEmpty());
+    connect(source_, &QLineEdit::textChanged, this, [this](const QString& text) {
+      install_->setEnabled(!text.trimmed().isEmpty());
     });
-    connect(&install_, &QPushButton::clicked, this, [this]() {
-      run({"extension", "install", source_.text().trimmed(), folder_.text().trimmed()});
-    });
-    connect(&remove_, &QPushButton::clicked, this, [this]() {
-      const auto name = installed_.currentText();
-      QMessageBox ask(
-          QMessageBox::NoIcon, "Extensions", "Remove “" + name + "”?", QMessageBox::Cancel, this);
-      ask.setWindowModality(Qt::WindowModal);
-      ask.setDefaultButton(QMessageBox::Cancel);
-      auto* remove = ask.addButton("Remove", QMessageBox::DestructiveRole);
-      ask.exec();
-      if (ask.clickedButton() == remove)
-        run({"extension", "remove", name});
+    connect(install_, &QPushButton::clicked, this, [this]() {
+      run({"extension", "install", source_->text().trimmed(), folder_->text().trimmed()});
     });
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("GIT_TERMINAL_PROMPT", "0");
@@ -109,63 +106,85 @@ public:
   }
 
   void manage() {
-    if (!running_)
-      reload();
-    open();
-    source_.setFocus();
+    if (!isHidden())
+      return;
+    if (running_)
+      return present(close_);
+    reload();
+    present(source_);
   }
 
 private:
   void reload() {
-    const auto names = installedExtensionNames();
-    auto selected = installed_.currentText();
-    for (const auto& name : names) {
-      if (installed_.findText(name) == -1) {
-        selected = name;
-        break;
-      }
+    while (QLayoutItem* row = installed_->takeAt(0)) {
+      delete row->widget();
+      delete row;
     }
-    installed_.clear();
-    installed_.addItems(names);
-    installed_.setCurrentText(selected);
+    const auto names = installedExtensionNames();
+    for (const auto& name : names) {
+      auto* row = new QWidget(fields_);
+      auto* line = new QHBoxLayout(row);
+      line->setContentsMargins(0, 0, 0, 0);
+      auto* label = new QLabel(name, row);
+      label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      label->setToolTip(name);
+      label->setObjectName("sheetName");
+      label->setTextFormat(Qt::PlainText);
+      line->addWidget(label, 1);
+      QPushButton* remove = button(QStringLiteral("Remove"));
+      remove->setAccessibleName("Remove " + name);
+      line->addWidget(remove);
+      connect(remove, &QPushButton::clicked, this, [this, name]() {
+        if (ask(this, "Remove “" + name + "”?", {}, {}, "Remove") == Answer::Other)
+          run({"extension", "remove", name});
+      });
+      installed_->addWidget(row);
+    }
     if (names.isEmpty())
-      installed_.addItem("No extensions installed");
-    installed_.setEnabled(!names.isEmpty());
-    remove_.setEnabled(!names.isEmpty());
+      installed_->addWidget(new QLabel(QStringLiteral("No extensions installed"), fields_));
+  }
+
+  void say(const QString& text, bool error) {
+    overlay::setStyleFlag(status_, "error", error);
+    status_->setText(text);
+    status_->setVisible(!text.isEmpty());
   }
 
   void run(const QStringList& args) {
     // Let the helper finish cleaning up even if the last viewer window closes.
     running_.emplace();
-    fields_.setEnabled(false);
+    close_->setFocus();
+    fields_->setEnabled(false);
+    install_->setEnabled(false);
     refresh_(true);
-    status_.setText(args.at(1) == "install" ? "Installing…" : "Removing…");
-    status_.show();
+    say(args.at(1) == "install" ? "Installing…" : "Removing…", false);
     diagnostics_.clear();
     process_->start(QCoreApplication::applicationFilePath(), args);
   }
 
   void finish(const QString& error) {
     if (error.isEmpty() && process_->arguments().at(1) == "install") {
-      source_.clear();
-      folder_.clear();
+      source_->clear();
+      folder_->clear();
     }
+    fields_->setEnabled(true);
+    install_->setEnabled(!source_->text().trimmed().isEmpty());
     reload();
-    status_.setText(error);
-    status_.setVisible(!error.isEmpty());
-    fields_.setEnabled(true);
+    say(error, true);
     if (isVisible())
-      source_.setFocus();
+      source_->setFocus();
     refresh_(false);
     running_.reset();
   }
 
   std::function<void(bool)> refresh_;
-  QWidget fields_;
-  QComboBox installed_;
-  QLineEdit source_, folder_;
-  QPushButton install_{"Install"}, remove_{"Remove…"};
-  QLabel status_;
+  QWidget* fields_ = nullptr;
+  QVBoxLayout* installed_ = nullptr;
+  QLineEdit* source_ = nullptr;
+  QLineEdit* folder_ = nullptr;
+  QPushButton* close_ = nullptr;
+  QPushButton* install_ = nullptr;
+  QLabel* status_ = nullptr;
   std::optional<QEventLoopLocker> running_;
   QByteArray diagnostics_;
   QProcess* const process_ = new QProcess(this);
@@ -175,11 +194,11 @@ private:
 
 QAction* addExtensionMenu(QMainWindow& window, std::function<void(bool)> refresh) {
   auto* action = new QAction("Manage extensions…", &window);
-  ExtensionDialog* dialog = nullptr;
-  QObject::connect(action, &QAction::triggered, &window, [&window, dialog, refresh]() mutable {
-    if (!dialog)
-      dialog = new ExtensionDialog(window, std::move(refresh));
-    dialog->manage();
+  ExtensionSheet* sheet = nullptr;
+  QObject::connect(action, &QAction::triggered, &window, [&window, sheet, refresh]() mutable {
+    if (!sheet)
+      sheet = new ExtensionSheet(window, std::move(refresh));
+    sheet->manage();
   });
   window.addAction(action);
   return action;

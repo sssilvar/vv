@@ -5,10 +5,13 @@
 #include "LayersPanel.h"
 #include "Menu.h"
 #include "MenuTesting.h"
+#include "Notice.h"
 #include "OverlayStyle.h"
 #include "PanelLabel.h"
 #include "PlaybackBar.h"
 #include "ProbeCard.h"
+#include "Question.h"
+#include "QuestionTesting.h"
 #include "RegionBorders.h"
 #include "ScalarPager.h"
 #include "SliceView.h"
@@ -23,14 +26,15 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
-#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -41,6 +45,7 @@
 #include <QtTest>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <string_view>
@@ -240,6 +245,61 @@ private slots:
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configHome_.path());
   }
 
+  void extensionWaitsForAnotherQuestion() {
+    QTemporaryDir installed;
+    QVERIFY(installed.isValid());
+    QVERIFY(qputenv("VV_EXTENSION_DIR", installed.path().toUtf8()));
+    QVERIFY(QDir(installed.path()).mkdir("sample"));
+    for (const QString& mode :
+         {QStringLiteral("copy"), QStringLiteral("fail"), QStringLiteral("stale")}) {
+      QFile manifest(installed.filePath("sample/vv-extension.json"));
+      QVERIFY(manifest.open(QIODevice::WriteOnly));
+      QJsonArray command{QCoreApplication::applicationFilePath(), "transform", mode};
+      manifest.write(QJsonDocument(QJsonObject{{"name", "sample"}, {"command", command}}).toJson());
+      manifest.close();
+
+      vtkNew<CountingWindow> window;
+      auto view = viewer(window, testMeshes(1), {});
+      setupExtensions(*view);
+      QAction* run = nullptr;
+      for (auto* action : view->actions()) {
+        if (action->text() == "Run extension: sample")
+          run = action;
+      }
+      QVERIFY(run);
+      run->trigger();
+      QVERIFY(!run->isEnabled());
+      auto* cancel = view->notice().findChild<QToolButton*>();
+      QVERIFY(cancel && cancel->isEnabled());
+      QTimer::singleShot(5000, view.get(), [window = view.get()] {
+        if (auto* card = window->findChild<QWidget*>("question"))
+          QTest::keyClick(card, Qt::Key_Escape);
+      });
+      QTimer answer;
+      connect(&answer, &QTimer::timeout, view.get(), [&] {
+        if (!cancel->isEnabled() && answerQuestion(view.get(), "Continue"))
+          answer.stop();
+      });
+      answer.start(10);
+      if (mode == "stale")
+        view->activeMesh()->Modified();
+      QCOMPARE(ask(view.get(), "Busy?", {}, "Continue"), Answer::Primary);
+      QVERIFY(!run->isEnabled());
+      bool answered = false;
+      connect(&answer, &QTimer::timeout, view.get(), [&] {
+        answered = answerQuestion(view.get(), mode == "fail" ? "Close" : "Show");
+        if (answered)
+          answer.stop();
+      });
+      answer.start();
+      QTRY_VERIFY(run->isEnabled());
+      QCOMPARE(answered, mode != "stale");
+      QCOMPARE(view->isWindowModified(), mode == "copy");
+      if (mode == "stale")
+        QVERIFY(view->notice().text().contains("mesh changed"));
+    }
+  }
+
   void manageExtensionsInPlace() {
     const auto installed = configHome_.filePath("installed");
     QVERIFY(qputenv("VV_EXTENSION_DIR", installed.toUtf8()));
@@ -262,35 +322,54 @@ private slots:
     };
     auto* manage = action("Manage extensions…");
     QVERIFY(manage);
+    QLineEdit previous(view.get());
+    previous.setFocus();
+    QCOMPARE(view->focusWidget(), &previous);
     manage->trigger();
+    auto* sheet = view->findChild<QWidget*>("extensions");
     auto* source = view->findChild<QLineEdit*>("extensionSource");
-    auto* tools = view->findChild<QComboBox*>("installedExtensions");
-    QVERIFY(source && tools && !tools->isEnabled());
+    QVERIFY(sheet && !sheet->isHidden() && source);
+    const auto installedNames = [sheet]() {
+      QStringList names;
+      for (const QLabel* name : sheet->findChildren<QLabel*>("sheetName")) {
+        names << name->text();
+      }
+      return names;
+    };
+    QVERIFY(installedNames().isEmpty());
     source->setText(project.path());
     QTest::keyPress(source, Qt::Key_Return);
     QTest::keyRelease(source, Qt::Key_Return);
-    QTRY_COMPARE(tools->currentText(), QString("sample"));
+    QTRY_COMPARE(installedNames(), QStringList{"sample"});
     QVERIFY(action("Run extension: sample"));
 
-    auto* remove = view->findChild<QPushButton*>("removeExtension");
-    QVERIFY(remove && remove->isEnabled());
     for (bool confirm : {false, true}) {
-      QTimer::singleShot(0, view.get(), [confirm]() {
-        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (!box)
-          return;
-        for (auto* button : box->buttons()) {
-          if (confirm && box->buttonRole(button) == QMessageBox::DestructiveRole)
-            return button->click();
+      QPushButton* remove = nullptr;
+      for (QPushButton* button : sheet->findChildren<QPushButton*>()) {
+        if (button->accessibleName() == QStringLiteral("Remove sample")) {
+          remove = button;
         }
-        box->reject();
+      }
+      QVERIFY(remove && remove->isEnabled());
+      QTimer::singleShot(0, view.get(), [remove, confirm]() {
+        QVERIFY(answerQuestion(remove, confirm ? "Remove" : "Cancel"));
       });
       remove->click();
       QTRY_VERIFY(source->isEnabled());
       QCOMPARE(action("Run extension: sample") == nullptr, confirm);
     }
     QCOMPARE(action("Manage extensions…"), manage);
-    QVERIFY(!tools->isEnabled() && manifest.exists());
+    QVERIFY(installedNames().isEmpty() && manifest.exists());
+    // Triggering the command again while open must preserve the original focus target.
+    manage->trigger();
+    QTest::keyClick(source, Qt::Key_Escape);
+    QVERIFY(sheet->isHidden());
+    QCOMPARE(view->focusWidget(), &previous);
+    view->vtkWidget_->setFocus();
+    manage->trigger();
+    QVERIFY(!sheet->isHidden());
+    QTest::keyClick(source, Qt::Key_Escape);
+    QCOMPARE(view->focusWidget(), view->vtkWidget_);
   }
 
   // A label map on a grid shifted one voxel in x lands on the intensity grid by world
@@ -525,20 +604,15 @@ private slots:
     QVERIFY(view->windowFilePath().isEmpty());
     QVERIFY(view->inPlacePath().isEmpty());
 
-    QMessageBox::StandardButton choice = QMessageBox::Cancel;
+    QString choice = "Cancel";
     QString destination;
     int prompts = 0;
     int dialogs = 0;
     QTimer respond;
     connect(&respond, &QTimer::timeout, &respond, [&]() {
-      auto* modal = QApplication::activeModalWidget();
-      if (auto* box = qobject_cast<QMessageBox*>(modal)) {
+      if (answerQuestion(view.get(), choice)) {
         ++prompts;
-        if (auto* button = box->button(choice))
-          button->click();
-        else
-          box->reject();
-      } else if (auto* dialog = qobject_cast<QFileDialog*>(modal)) {
+      } else if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
         ++dialogs;
         if (!destination.isEmpty()) {
           dialog->setFocus(); // A focused filename editor ignores selectFile.
@@ -554,7 +628,7 @@ private slots:
     QVERIFY(!view->close());
     QCOMPARE(prompts, 1);
     QCOMPARE(dialogs, 0);
-    choice = QMessageBox::Save;
+    choice = "Save";
     QVERIFY(!view->close());
     QCOMPARE(dialogs, 1);
     QVERIFY(view->isWindowModified());
@@ -587,19 +661,9 @@ private slots:
     QVERIFY(!view->currentStroke_.empty());
     QVERIFY(!view->isWindowModified());
     bool prompted = false;
-    QTimer::singleShot(0, view.get(), [&prompted]() {
-      if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-        prompted = true;
-        box->button(QMessageBox::Cancel)->click();
-      }
-    });
+    QTimer::singleShot(
+        0, view.get(), [&view, &prompted]() { prompted = answerQuestion(view.get(), "Cancel"); });
     QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, []() {
-      if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-        box->reject();
-      }
-    });
-    guard.start(5000);
     QCloseEvent close;
     view->closeEvent(&close);
 
@@ -675,8 +739,8 @@ private slots:
     return view;
   }
 
-  // Save replaces the opened file after a confirmation that "Don't ask again" skips,
-  // keeping the file's table and leaving other files alone.
+  // Save confirms replacement, keeping the file's table and leaving
+  // other files alone.
   void annotationSavesInPlace() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -689,37 +753,30 @@ private slots:
     QVERIFY(view);
     view->annotateAction_->setChecked(true);
     QCOMPARE(view->inPlacePath(), QFileInfo(path).absoluteFilePath());
-    int prompts = 0;
-    const auto replace = [&prompts]() {
-      if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-        ++prompts;
-        box->checkBox()->setChecked(true);
-        box->button(QMessageBox::Save)->click();
-      }
-    };
-
-    // A "Save failed" warning would wait for a click; close it and report it instead.
-    QStringList warnings;
-    QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, [&warnings]() {
-      auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-      if (box && box->icon() == QMessageBox::Warning) {
-        warnings << box->text();
-        box->accept();
-      }
-    });
-    guard.start(100);
 
     paint(*view);
-    QTimer::singleShot(0, view.get(), replace);
-    QVERIFY2(view->saveMesh(ViewerWindow::SaveMode::InPlace), qPrintable(warnings.join('\n')));
+    QTimer::singleShot(0, view.get(), [&]() { answerQuestion(view.get(), "Cancel"); });
+    QVERIFY(!view->saveMesh(ViewerWindow::SaveMode::InPlace));
+    QVERIFY(view->isWindowModified());
+    QTimer confirm;
+    int replacements = 0;
+    connect(&confirm, &QTimer::timeout, this, [&]() {
+      if (auto* question = view->findChild<QWidget*>("question")) {
+        if (auto* box = question->findChild<QCheckBox*>())
+          box->setChecked(true);
+        if (answerQuestion(view.get(), "Replace"))
+          ++replacements;
+      }
+    });
+    confirm.start(10);
+    QVERIFY2(view->saveMesh(ViewerWindow::SaveMode::InPlace), qPrintable(view->notice_->text()));
+    QVERIFY(view->notice_->text().startsWith("Saved "));
     view->undoStroke();
     QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
     paint(*view);
     QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
-
-    QCOMPARE(prompts, 1);
     QVERIFY(!view->isWindowModified());
+    QCOMPARE(replacements, 1);
     QCOMPARE(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden),
              QStringList({"mesh.vtk", "mesh.vtk.partial"}));
     QVERIFY(sibling.open(QIODevice::ReadOnly));
@@ -817,8 +874,6 @@ private slots:
     QVERIFY(original.open(QIODevice::ReadOnly));
     const QByteArray bytes = original.readAll();
     original.close();
-    QSettings(QSettings::defaultFormat(), QSettings::UserScope, "vv", "vv")
-        .setValue("annotation/confirmReplace", false);
     QVERIFY(QFile::setPermissions(directory.path(), QFile::ReadOwner | QFile::ExeOwner));
     if (QFileInfo(directory.path()).isWritable()) {
       // Root writes anyway; nothing to check.
@@ -826,22 +881,15 @@ private slots:
                             QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
       return;
     }
-    QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, []() {
-      if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-        box->accept();
-      }
-    });
-    guard.start(50);
-
     paint(*view);
     view->endStroke();
+    QTimer::singleShot(0, view.get(), [&]() { answerQuestion(view.get(), "Replace"); });
     const bool saved = view->saveMesh(ViewerWindow::SaveMode::InPlace);
 
     QFile::setPermissions(directory.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    QSettings(QSettings::defaultFormat(), QSettings::UserScope, "vv", "vv")
-        .remove("annotation/confirmReplace");
     QVERIFY(!saved);
+    QVERIFY(view->notice_->text().startsWith("Could not write "));
+    QVERIFY(view->notice_->findChild<QToolButton*>()->isVisibleTo(view->notice_));
     QVERIFY(view->isWindowModified());
     QVERIFY(original.open(QIODevice::ReadOnly));
     QCOMPARE(original.readAll(), bytes);
@@ -1840,6 +1888,15 @@ int main(int argc, char* argv[]) {
   // The management dialog runs the extension subcommand of the same executable.
   if (argc > 1 && QByteArray(argv[1]) == "extension")
     return runExtensionCommand(argc, argv);
+  if (argc == 5 && QByteArray(argv[1]) == "transform") {
+    QCoreApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args[2] == "fail") {
+      std::fputs("Transform error\n", stderr);
+      return 1;
+    }
+    return QFile::copy(args[3], args[4]) ? 0 : 1;
+  }
   QApplication app(argc, argv);
   app.setAttribute(Qt::AA_Use96Dpi);
   ViewerTests tests;

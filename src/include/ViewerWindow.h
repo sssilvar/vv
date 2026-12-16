@@ -82,6 +82,10 @@ public:
   vtkDataSet* activeMesh() const;
   vtkSmartPointer<vtkDataSet> extensionInput();
   void applyResult(vtkDataSet* mesh, const ScalarField& field, const QString& name);
+  // The notices at the top of the view.
+  Notice& notice() {
+    return *notice_;
+  }
 
 protected:
   // Asks to save, discard or keep unsaved labels and extension results.
@@ -125,8 +129,8 @@ private:
   void setBrushRings(int rings);
   void undoStroke();
   enum class SaveMode { InPlace, NewFile };
-  // InPlace replaces the opened file, after a confirmation the user can turn off, or
-  // asks for a file when vv cannot write it back; false when canceled or not written.
+  // InPlace replaces the opened file, or asks for a file when vv cannot write it back;
+  // false when canceled or not written.
   bool saveMesh(SaveMode mode);
   QString inPlacePath() const; // empty when the opened file cannot be written back
   void syncAnnotateKeys();
@@ -191,7 +195,6 @@ private:
   void showTrace();    // on the playback bar, with its label
   QString meshSource(size_t mesh) const; // file or part name for the card, if several
 
-  void notify(const QString& text, NoticeKind kind); // a brief notice at the top of the view
   void layoutOverlays();
   void layoutPanes(); // each pane's label and pager, each tile's legend
   void stackOverlays();

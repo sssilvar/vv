@@ -12,6 +12,7 @@
 ### Changed
 
 - Updates verify the release package against GitHub's SHA-256 digest. On Windows, `vv update` replaces the portable launcher in place.
+- Menus, confirmation dialogs and extension management use vv’s own controls. Search colormaps, enter hex colors and cancel running extensions in the viewer.
 
 ### Fixed
 
