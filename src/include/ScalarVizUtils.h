@@ -6,9 +6,11 @@
 
 #include <array>
 #include <chrono>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 #include <vtkDataSet.h>
 #include <vtkDataSetMapper.h>
@@ -17,12 +19,55 @@
 
 class TemporalSource;
 
+// A category of a field: the value its array stores and the name shown for it, which may
+// be empty.
+struct Label {
+  double value = 0.0;
+  std::string name;
+
+  bool operator==(const Label& other) const {
+    return value == other.value && name == other.name;
+  }
+  static bool byValue(const Label& a, const Label& b) {
+    return a.value < b.value;
+  }
+};
+
+// How a category's value reads: "2", or "0.25" for one that is not whole.
+std::string categoryText(double value);
+
+/// The tuples of a one-component array that a write changed, each with the value it had.
+using TupleChanges = std::vector<std::pair<vtkIdType, double>>;
+
+/// Gives each changed tuple the value it had.
+void restoreTuples(vtkDataArray* array, const TupleChanges& changes);
+
 // Result of scalar field analysis — computed once, passed around.
 struct ScalarAnalysis {
   bool categorical = false;
-  bool hasNaN = false;
-  std::set<double> uniqueValues; // populated iff categorical == true
-  CategoryColoring coloring;     // categorical fields
+  // Only the first part is editable. Other parts can keep a value in use after a recode.
+  struct Usage {
+    vtkIdType primary = 0;
+    bool elsewhere = false;
+  };
+  std::map<double, Usage> usage;
+  Usage missing;
+  bool hasNaN() const {
+    return missing.primary || missing.elsewhere;
+  }
+  bool floatValues = false;
+  Usage usageOf(double value) const;
+  // A custom order stays as supplied. Otherwise keep added or changed IDs sorted.
+  void keepOrder(std::vector<Label>& updated) const;
+  std::set<double> uniqueValues() const;
+  std::string displayValue(double value) const;
+  // True when this value first appears or disappears in the editable part.
+  bool adjust(double value, vtkIdType delta);
+  void readColors(const std::vector<vtkDataSet*>& meshes, const ScalarField& field);
+  // A categorical field's categories in the legend's order. Every value on the mesh has
+  // one; one may also wait for a value the mesh lacks yet.
+  std::vector<Label> labels;
+  CategoryColoring coloring; // categorical fields
   // The colors the file gives every category, which the Default palette draws; empty
   // when it gives none or misses one.
   CategoryColors fileColors;
@@ -32,23 +77,36 @@ struct ScalarAnalysis {
   ColormapChoice colormap;
 };
 
+std::vector<vtkDataSet*> rawMeshPointers(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes);
+
 // Fetch a named array from the point- or cell-data container of a dataset.
 // Returns nullptr if the mesh is null or the array is absent.
 vtkDataArray*
 arrayForAssociation(vtkDataSet* mesh, const std::string& name, FieldAssociation association);
 
 // Inspect scalar field across all meshes: 2 to 20 distinct finite values, or one plus NaN,
-// are categorical. NaNs are tracked separately from uniqueValues. A
+// are categorical. NaNs are tracked separately from the finite values. A
 // categorical field takes fileColors from the first array that carries a table (see
-// fileCategoryColors), or for vv_scalar from the colors its values encode.
+// fileCategoryColors), or for vv_scalar from the colors its values encode. labels are the
+// categories the field already has. They raise the detection limit to at least their
+// count. Values on the mesh that lack labels get them, in ascending order if sorted.
 ScalarAnalysis analyzeScalar(const std::vector<vtkDataSet*>& meshes,
                              const std::string& scalarName,
-                             FieldAssociation association);
+                             FieldAssociation association,
+                             std::vector<Label> labels = {});
 
-// Build a shared categorical analysis from the union of unique values across ALL categorical
-// scalar fields (point and cell) in the given meshes. Non-categorical scalars are skipped.
-// Used with --common-cat-lut to assign consistent value→color mapping across scalars.
-ScalarAnalysis buildCommonCatAnalysis(const std::vector<vtkDataSet*>& meshes);
+// Replace an existing scalar with a transform result and its label dictionary.
+void replaceScalar(vtkDataSet* mesh, const ScalarField& source, const std::string& target);
+
+// The labels a file keeps for field: the entries of its field data's text array
+// "<field>.labels", each "2=LAA" or "2" for a label without a name, in the list's order.
+// When point and cell fields share a name, use ".point.labels" and ".cell.labels".
+// If another field or unrelated metadata occupies that key, append ".1", ".2", etc.
+// Entries with an invalid or repeated value are skipped.
+std::vector<Label> storedLabels(vtkDataSet* mesh, const ScalarField& field);
+
+// Stores labels only when the field's values alone cannot reproduce them on reload.
+void storeLabels(vtkDataSet* mesh, const ScalarField& field, const ScalarAnalysis& analysis);
 
 // A point inside a mesh cell as the weights of the cell's points there: where a probe
 // reads a field, in any frame of a time series whose topology stays the same.
@@ -95,7 +153,7 @@ int readTraceFrames(TemporalSource& source,
                     std::chrono::steady_clock::duration budget);
 
 // The smallest and largest finite values of the field across every mesh; infinities
-// and NaN are left out. false when no mesh has the field.
+// and NaN are left out. false when there are no finite values.
 bool computeScalarGlobalRange(const std::vector<vtkDataSet*>& meshes,
                               const std::string& scalarName,
                               FieldAssociation association,
@@ -124,13 +182,9 @@ CategoryColors fileCategoryColors(vtkLookupTable* table, const std::set<double>&
 // section; nullptr without one. Still found after mapScalar takes it off the array.
 vtkLookupTable* fileLookupTable(vtkDataArray* array);
 
-// Indexed LUT with a row per value, annotated with its label, in coloring's colors.
-vtkSmartPointer<vtkLookupTable> createCategoricalLookupTable(const std::set<double>& uniqueValues,
-                                                             const CategoryColoring& coloring,
-                                                             const CategoryColors& fileColors);
-
-// Build LUT from a pre-computed ScalarAnalysis: a categorical one in analysis.coloring, a
-// continuous one in analysis.colormap.
+// Build LUT from a pre-computed ScalarAnalysis: a categorical one in analysis.coloring with
+// a row per label, annotated with its value and name ("2 LAA"), a continuous one in
+// analysis.colormap.
 vtkSmartPointer<vtkLookupTable> buildLookupTable(const std::string& scalarName,
                                                  const ScalarAnalysis& analysis,
                                                  const double range[2]);

@@ -1,18 +1,13 @@
 #include "OverlayStyle.h"
 
-#include "LucideIcon.h"
-
 #include <QButtonGroup>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QMenu>
 #include <QMouseEvent>
-#include <QPainter>
-#include <QProxyStyle>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QStyleOption>
+#include <QStyle>
 #include <QToolButton>
 #include <QVariant>
 #include <QWidget>
@@ -42,33 +37,6 @@ QColor toQColor(const std::array<double, 3>& rgb) {
 }
 
 namespace {
-class MenuStyle final : public QProxyStyle {
-public:
-  void drawPrimitive(PrimitiveElement element,
-                     const QStyleOption* option,
-                     QPainter* painter,
-                     const QWidget* widget) const override {
-    if (element != PE_IndicatorMenuCheckMark && element != PE_IndicatorArrowRight &&
-        element != PE_IndicatorArrowLeft) {
-      QProxyStyle::drawPrimitive(element, option, painter, widget);
-      return;
-    }
-    const Lucide icon = element == PE_IndicatorMenuCheckMark ? Lucide::Check
-                        : element == PE_IndicatorArrowLeft   ? Lucide::ChevronLeft
-                                                             : Lucide::ChevronRight;
-    const QColor color = option->state.testFlag(State_Enabled) ? kText : kIconDisabled;
-    painter->save();
-    painter->setRenderHint(QPainter::Antialiasing);
-    const int size = qMin(option->rect.width(), option->rect.height());
-    painter->translate(option->rect.center().x() - size / 2.0,
-                       option->rect.center().y() - size / 2.0);
-    painter->scale(size / 24.0, size / 24.0);
-    painter->strokePath(lucidePath(icon),
-                        QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter->restore();
-  }
-};
-
 // top painted over the opaque bottom.
 QColor over(const QColor& top, const QColor& bottom) {
   const int alpha = top.alpha();
@@ -182,31 +150,6 @@ QString panelStyleSheet(const QString& name) {
            css(kSelected),
            css(kAccent),
            css(kSelectedBorder));
-}
-
-void styleMenu(QMenu* menu) {
-  auto* style = new MenuStyle;
-  style->setParent(menu);
-  menu->setStyle(style);
-  // Lets the rounded corners show the view behind instead of a square frame.
-  menu->setAttribute(Qt::WA_TranslucentBackground);
-  menu->setStyleSheet(QStringLiteral("QMenu { background: %1; border: 1px solid %2;"
-                                     "  border-radius: 10px; padding: 6px; }"
-                                     "QMenu::item { color: %3; padding: 7px 28px 7px 12px;"
-                                     "  border-radius: 6px; }"
-                                     "QMenu::item:exclusive:checked { background: %4; }"
-                                     "QMenu::item:selected { background: %4; }"
-                                     "QMenu::item:disabled { color: %5; background: transparent; }"
-                                     "QMenu::indicator { width: 16px; height: 16px; left: 6px; }"
-                                     "QMenu::right-arrow, QMenu::left-arrow {"
-                                     "  width: 16px; height: 16px; right: 6px; }"
-                                     "QMenu::separator { height: 1px; background: %2;"
-                                     "  margin: 7px 8px; }")
-                          .arg(css(kPopupSurface),
-                               css(solidBorder(kSurfaceBorder)),
-                               css(kText),
-                               css(kHover),
-                               css(kIconDisabled)));
 }
 
 QString identityBadgeStyle(const QColor& fill, const QColor& text) {

@@ -69,7 +69,21 @@ Menu::Menu(QWidget* parent) : SearchPopup(parent, QStringLiteral("menu")) {
                                       "QLineEdit#searchListField { font-size: 13px; }")
                            .arg(overlay::css(overlay::kPopupSurface)));
   card_->layout()->setContentsMargins(6, 6, 6, 6);
+  connect(list_, &SearchList::toggled, this, [this](int index) {
+    if (const auto& toggle = items_[static_cast<size_t>(index)].toggle) {
+      list_->setChecked(index, toggle());
+    }
+  });
+  connect(list_, &SearchList::matchesChosen, this, [this](const std::vector<int>& indices) {
+    const auto all = std::move(matches_);
+    dismiss();
+    if (all) {
+      all(indices);
+    }
+  });
   connect(this, &Menu::closed, this, [this] {
+    matches_ = nullptr;
+    list_->setMatchesRow({}, 0);
     // Later: a press on one of its buttons may be what closes the menu.
     if (QWidget* header = std::exchange(header_, nullptr)) {
       header->hide();
@@ -105,6 +119,13 @@ void Menu::open(const QRect& anchor,
   list_->setPlaceholder(search);
   list_->setVisible(!items.empty());
   showItems(std::move(items), true);
+}
+
+void Menu::offerMatches(const QString& label,
+                        int limit,
+                        std::function<void(std::vector<int>)> all) {
+  matches_ = std::move(all);
+  list_->setMatchesRow(label, limit);
 }
 
 bool Menu::event(QEvent* ev) {

@@ -31,10 +31,10 @@ Stdin is copied to a temporary file before loading. Only content-recognized form
 
 | Option                   | Effect                                                                                                                |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `-s`, `--split`          | Open every file in [split view](#single-and-split-view): a tile per scalar instead of one scalar at a time. `-e`, `--explode` is the same. |
 | `-o`, `--overlay`        | Show all files together in one view instead of side by side; parts of multipart files are prefixed with their file name. Implied by NIfTI inputs. |
-| `-C`, `--common-cat-lut` | Share the union of categories across categorical fields.                                                              |
-| `-a`, `--annotate`       | Start in annotation mode; requires one file that is not a time series.                                                |
+| `-e`, `--explode`        | Show [fields side by side](#several-fields-at-once), up to 16 per page. `-s` and `--split` do the same.               |
+| `-a`, `--annotate`       | Open the [annotation tools](#labels) for one file without playback.                                                   |
+| `-C`, `--common-cat-lut` | Assign matching category values the same palette position across fields.                                              |
 | `-r`, `--range min,max`  | Set the initial color range for every continuous field; bounds must be finite and `min < max`, e.g. `--range -80,40`. |
 | `-v`, `--version`        | Print the version and build date, then exit.                                                                          |
 | `-h`, `--help`           | Print the command-line reference, then exit.                                                                          |
@@ -61,13 +61,15 @@ A pane shows its own file's fields with its own pager and legend, so one file ca
 
 Keys, the Color panel and the command palette act on the active pane: the one you last clicked, paged or opened a menu on. Among several panes its pager carries an accent outline.
 
-### Single and split view
+### Several fields at once
 
-A pane starts in single view: one field at a time, stepped with its pager, plus plain geometry. Split view shows a tile per field instead. Switch a pane with the grid button at the end of its pager, by right-clicking its mesh and choosing **Split view**, or with **T** for the active pane. Each pane keeps its own view, so a split pane can sit beside a single one. `--split` opens every file split.
+A pane starts on one field, stepped with its pager, plus plain geometry. Click the pager's name, or press **F** for the active pane, to open the field list. Every field has a box: checking it adds a tile for that field and unchecking it takes the tile off, while the list stays open and the view follows. Clicking a field's name shows that field alone and closes the list. From the keyboard, **Return** shows the highlighted field alone and **Shift+Return** checks or unchecks it. Typing narrows the list, and when several fields match, a first row shows only those.
 
-When a split pane's fields cannot all fit at a usable tile size, its pager shows a page of them, up to nine, and steps through the pages; clicking its name opens the full field list and jumps to the selected field's page. Paging preserves the camera, clip ranges and colors. Switching back to single view shows the first field of the page.
+Press **T** or click the pager’s grid button to see the fields in file order, up to 16 per page. Use the pager arrows or Space to change pages. Press **T** again to show the first field on the current page. Start in this view with `vv -e` or `vv -s`.
 
-Legends shrink with their tiles. Categorical legends use chips when rows would take too much space; hover a `+N` chip to list hidden categories, or click it to edit one. Small legends expose the field name in a tooltip.
+When you check a subset of fields, the pager shows the count and the arrows pause. Drag a legend by its name onto another tile to swap them, or click the × after the name to remove the tile. Each pane keeps its own selection. The camera fits the tiles automatically until you move it.
+
+Legends shrink with their tiles. Categorical legends use chips when rows would take too much space; hover a `+N` chip to list hidden categories, or click it to pick one. Small legends expose the field name in a tooltip.
 
 ### Linked fields
 
@@ -75,7 +77,7 @@ Legends shrink with their tiles. Categorical legends use chips when rows would t
 
 ## Fields, ranges, and colors
 
-A pane's pager shows its field, the field's point/cell association and its position in the file's list. Its arrows step fields, including plain geometry; clicking the name, or **Choose field…** in the pane's right-click menu, opens a searchable list. Single-component arrays are scalar fields; three-component arrays are available as [vector glyphs](#view-controls-and-probing).
+A pane's pager shows its field, the field's point/cell association and its position in the file's list. Its arrows step fields, including plain geometry; clicking the name opens the [field list](#several-fields-at-once). Single-component arrays are scalar fields; three-component arrays are available as [vector glyphs](#view-controls-and-probing).
 
 Point-data fields interpolate across triangles; cell-data fields stay flat per cell. Fields with 2 to 20 distinct finite values, or one finite value plus NaN, are categorical and use one color per category. Other scalar fields use a continuous colormap.
 
@@ -89,7 +91,7 @@ Legend bounds round to the range's scale, retaining at least two significant dig
 
 The initial range comes from a static field's values or, for a time series, up to 16 evenly spaced frames. The sampled temporal range stays fixed during playback but can miss extrema between samples. `--range min,max` overrides that initial range for every continuous field; cyclic data often needs an explicit cycle, e.g. `--range 0,260`.
 
-Every legend edits its field in place: click a continuous legend's gradient or right-click its card to choose or reverse a colormap. Coloring and clip edits apply wherever the field shows, in other panes and on other pages.
+Every legend edits its field in place: click a continuous legend's gradient or right-click its card to choose or reverse a colormap. Coloring and clip edits apply wherever the field shows, in other panes and tiles.
 
 ### Categorical fields
 
@@ -97,11 +99,11 @@ Every legend edits its field in place: click a continuous legend's gradient or r
 
 The Color panel, legend's Palette menu and command palette also offer Tab10, Tab20, Okabe-Ito (colorblind-safe), Set2, Paired and Dark2. A whole-number category takes the palette entry at its value, so it keeps its color in a file missing another category; other categories take entries in order. The entries continue past the palette with lighter, then darker variants.
 
-Click a legend swatch or right-click its row to recolor a category or reset it to its palette color. **More colors…** opens a full picker. Editing a finite category creates **Custom**, which overlays your choices on the current palette. Switching palettes retains Custom; editing another category starts a new Custom over the palette then shown. Choices last until vv exits and apply wherever the field shows.
+Click a legend swatch to recolor a category. While annotating, right-click the label and choose **Change color…**. You can enter a hex color or restore the palette color. Editing a finite category creates **Custom**, which overlays your choices on the current palette. Switching palettes retains Custom. Editing another category starts a new Custom over the palette then shown. Choices last until vv exits and apply wherever the field shows.
 
 Categorical fields containing NaNs also show a **NaN / No value** swatch in the legend and Color panel. Edit or reset it with the same color menu. Its color is independent of the finite categories and stays unchanged when switching palettes.
 
-With `--common-cat-lut`, categorical fields share their union of values. A value takes the same color wherever the same palette is selected. Default then uses vv's ten colors rather than a field-specific file table.
+Whole numbers normally select palette colors by value. With `--common-cat-lut`, fractional values select colors by position in the sorted list of all category values across fields. Whole numbers keep their usual positions. The shared palette overrides file colors. Each field still lists its own labels.
 
 ## View controls and probing
 
@@ -113,12 +115,12 @@ Hover a tool-rail button for its name and shortcut. Unavailable tools are dimmed
 | Color         | Edit the active field's [colors and range](#fields-ranges-and-colors).                      |
 | Style         | Select Solid, Solid with edges, Wireframe, X-ray or Glass.                                  |
 | Probe         | Read field values under the pointer or pin a location.                                      |
-| Annotate      | [Paint integer cell labels](#annotation).                                                   |
+| Annotate      | Paint and edit the [labels](#labels) of a categorical field.                                |
 | Vector glyphs | Cycle three-component point/cell arrays, then off; each vector is a short oriented segment. |
 | Reset view    | Restore the opening camera.                                                                 |
 | Save snapshot | Save a PNG of the view, mesh identities and legends, excluding controls.                    |
 
-Only one of Layers, Color and Style opens at a time. Clicking outside the panel and rail closes the panel while preserving the click or drag's normal action. Color edits the field of the active pane in single view; in split view, use the tiles' legends. Vector glyphs require a three-component array.
+Only one of Layers, Color and Style opens at a time. Clicking outside the panel and rail closes the panel while preserving the click or drag's normal action. Color edits the field of the active pane while it shows one; among several tiles, use their legends. Vector glyphs require a three-component array.
 
 ### Layers and styles
 
@@ -138,20 +140,40 @@ Click a mesh to pin its location. A marker and card follow camera, frame and fie
 
 The command palette searches fields, the active field's colormaps or categorical palettes, and viewer commands. Select a result with the arrow keys and Return, or click it. Unavailable commands remain visible with an explanatory tooltip. See [keyboard shortcuts](#keyboard-shortcuts) for opening and dismissing search.
 
-## Annotation
+## Labels
 
-Open Annotate to paint a per-cell integer `label` array, or start with `vv -a mesh.vtk`. An existing integer `label` array is edited in place; otherwise one is created. When the shown field is categorical with at most 9 categories, Annotate fixes that field in place instead: swatches 1 to N are its categories in legend order, with their colors and with whole-number gaps filled in when they fit and then the next value when a swatch is left, so a category the file lacks can be painted back, and erasing leaves no value (NaN in a floating-point array, otherwise 0). A point field takes the points of the brushed cells. The mesh displays labels with 0 (unlabeled) in gray.
+Open one file and show a categorical field. Click a label in its legend to select it. You can add or edit labels without entering annotation. Press **B** or click **Annotate** to start in **Rotate** with your selection. With no categorical field in view, vv uses the cell field `label` or creates it with background 0 and labels 1 through 9. **B** or **Esc** leaves annotation and restores the previous view.
 
-- **Rotate**, **Paint** and **Erase** choose the left-drag action. Hold-to-paint/erase keys temporarily override it; right-drag erases while Paint or Erase is selected.
-- Swatches show the values they write, or their keys 1 to 9 when a value is too long. Keys 1 to 9 select a swatch by position. The brush paints the hovered cell and the chosen number of neighboring rings along the surface, without jumping to nearby disconnected sheets. A preview shows the affected cells.
-- **Compare** shows up to three of the file's other fields in a column of maps right of the painted view, which keeps the left half; **T** steps through none to three. Click a map's field name to choose another field; picking one another map shows swaps the two. The maps share the camera and draw a white line over their colors wherever the painted label changes, so their values stay readable inside the regions: along the edges between cells, or halfway between the points of a point field, where the painted view's colors blend. Strokes land only in the painted view, and the brush preview shows in the maps too; a drag over a map turns the camera.
-- **Undo** reverts up to 50 strokes.
-- **Save** (Ctrl+S) replaces an opened single-mesh `.vtk`, `.vtp` or `.vtu` file after confirmation. Select **Don't ask again** to skip future confirmations. Other inputs, including files opened by reader extensions, prompt for a destination.
-- **Save as…** (Ctrl+Shift+S) writes the labeled mesh to `.vtp` for PolyData or `.vtu` for an unstructured grid. vv cannot reopen VTK XML `.vtu` files yet.
+### Paint
+
+- Click anywhere on a label row in the active legend, including its color, to select it. The highlighted row shows the current selection. Open **+N** to choose a label that did not fit.
+- Keys **1** through **9** select the matching values, even after you reorder the list. The legend marks other labels with any remaining keys in list order. Select 0 by clicking its row.
+- Hold **A** or **J** and drag to paint. Release the key to return to the previous tool. Choose **Paint** explicitly for repeated left drags.
+- Hold **E** or **K**, choose **Erase**, or right-drag with **Paint** selected to erase. Erasing writes 0 on integer fields and NaN on floating-point fields. A held paint key takes priority over right-drag. Each stroke keeps the value it started with until you release the mouse.
+- The preview follows neighboring cells along the surface. A point field takes the points of those cells. Adjust the number of rings with the slider or **+** and **−**. Start a drag off the mesh or hold Shift, Alt or Ctrl to move the camera. Probe pauses while painting or erasing.
+
+**Compare** or **F** opens the field list with the annotated field pinned. **T** cycles through up to three comparisons and back to the annotated field alone. Paint from any tile. The other tiles show the brush preview and white outlines where the painted regions meet.
+
+### Edit labels
+
+- Click **Add label** in the legend. Enter a number and an optional name such as `10 scar`, then press Return. The new label is selected. If you are annotating that field, the tool returns to **Rotate**. The hollow swatch fills in after the first stroke.
+- Double-click a label to edit it. While annotating, **F2** edits the selected label. Changing its value rewrites every point or cell with the old value. Entering a value already in use merges the labels when you press Return.
+- Right-click a label for **Rename**, **Change color…**, **Change value** or **Merge into…**. Use **Remove** to delete an unused label.
+- Drag a label to reorder the list. While annotating, use **Alt+Up** or **Alt+Down** to move the selected label. A sorted list stays sorted when you add or change a value.
+- **Undo** reverts up to 50 strokes and label edits, including merges.
+
+### Save labels
+
+- **Save** (Ctrl+S) asks before replacing a single-mesh `.vtk`, `.vtp` or `.vtu` file unless you chose **Don't ask again**. Other inputs, including files opened by reader extensions, prompt for a destination.
+- **Save as…** (Ctrl+Shift+S) writes the mesh to `.vtp` for PolyData or `.vtu` for an unstructured grid. vv cannot reopen VTK XML `.vtu` files yet.
 - For a transform result, **Save** and **Save as…** default to legacy `.vtk` and include any labels you paint. After saving, **Save** writes to the chosen file.
-- Closing the annotation bar restores the scalar field and retains labels for another editing session in the same window. Closing vv with unsaved labels asks whether to save (as Save does), discard or cancel.
+- Closing vv with unsaved labels asks whether to save (as Save does), discard or cancel.
 
-Annotation requires a single file and is unavailable for a time series, whose frames replace mesh arrays. Entering it puts the pane in single view. For a multipart file, only its first part receives labels. During annotation, digits select labels, Color is unavailable and field cycling keeps labels visible. Probe reads labels while Rotate is selected. The bottom strip shows annotation keys.
+vv stores names, order and unused labels as strings in field data. For example, `regions.labels` can contain `2=LAA` and `3`. Point and cell arrays sharing a name can use `regions.point.labels` and `regions.cell.labels`. If another field or other metadata occupies a scoped name, vv appends a number such as `regions.cell.labels.1`. Without a list, vv orders numeric values from lowest to highest.
+
+Explicit label lists can have more than 20 entries.
+
+For a multipart file, annotation and export apply to the first part only. Annotation is unavailable with multiple files or playback. Integer fields with values outside the range from −(2⁵³ − 1) to 2⁵³ − 1 are read-only because undo cannot reliably distinguish adjacent IDs there.
 
 ## Volumes and slice views
 
@@ -173,7 +195,7 @@ The first intensity volume is shown in grayscale; further intensity volumes are 
 
 Temporal VTKHDF and XDMF inputs add a playback bar under the panes with frame stepping, play/pause, a seekable timeline, speed from 1× to 12× and Loop. Without Loop, playback stops at the final frame. A time series opened alone has its pager in the bar; beside other files, every pane keeps its own pager, so the series can play in one pane while a static file shows another field next to it. Space changes meaning when the playback bar is present, as shown below.
 
-Frames read only the fields the series' pane shows: one in single view, the page's in split view. Only the first temporal file plays.
+Frames read only the fields the series' pane shows. Only the first temporal file plays.
 
 Pin a probe on the time series to trace the field of the pinned tile at that location across frames. The trace fills incrementally, coarse to fine, while the camera and playback remain responsive. It uses the legend's range and restarts when the field or point changes. Color ranges remain stable using the [sampling rules](#continuous-fields).
 
@@ -183,24 +205,28 @@ Letter keys below do not require Shift. Shortcuts apply to the viewer; focused e
 
 | Key                               | Action and context                                                                                                |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Space                             | Next field of the active pane, or next page in split view; play/pause when the playback bar is present.           |
-| Shift+Space                       | Next field or page of the active pane, including during playback.                                                 |
-| Ctrl+Space; Option+Space on macOS | Previous field or page of the active pane.                                                                        |
-| T                                 | Switch the active pane between single and split view; during annotation, show none to three compare maps.         |
-| Right click on a mesh             | That pane's menu: Split view, Choose field… and, among several files, Link fields across files.                   |
+| Space                             | Next field or grid page, or play/pause during playback.                                                           |
+| Shift+Space                       | Next field or grid page, including during playback.                                                               |
+| Ctrl+Space; Option+Space on macOS | Previous field or grid page.                                                                                      |
+| F                                 | Open the active pane's field list.                                                                                |
+| T                                 | Toggle the grid of fields, or cycle comparisons while annotating.                                                 |
+| Right click on a mesh             | Open the pane’s field menu outside painting and erasing.                                                          |
 | Left / Right                      | Previous / next frame in a time series.                                                                           |
 | P / B                             | Toggle Probe / Annotate.                                                                                          |
 | V                                 | Next vector array, then off.                                                                                      |
 | R                                 | Reset the camera.                                                                                                 |
 | X / G                             | Toggle X-ray / Glass.                                                                                             |
 | S / W                             | Solid / Wireframe.                                                                                                |
-| 1 to 9                            | Select a label during annotation.                                                                                 |
-| Hold A or J / E or K              | Paint / erase during annotation.                                                                                  |
-| + or = / - or _                   | Increase / decrease brush rings during annotation.                                                                |
-| Ctrl+Z; Command+Z on macOS        | Undo an annotation stroke.                                                                                        |
-| Ctrl+S / Ctrl+Shift+S             | Save annotations in place / to a new file.                                                                        |
+| 1 to 9                            | Select a matching value or the indicated shortcut in the annotation legend.                                      |
+| A or J / E or K                   | Hold to paint / hold to erase.                                                                                    |
+| + or = / - or _                   | Increase / decrease brush rings while annotating.                                                                |
+| F2                                | Edit the selected label while annotating.                                                                        |
+| Backspace or Delete               | Remove the selected label while annotating if the mesh does not use it.                                          |
+| Alt+Up / Alt+Down                 | Move the selected label up / down while annotating.                                                              |
+| Ctrl+Z; Command+Z on macOS        | Undo a stroke or a label change.                                                                                  |
+| Ctrl+S / Ctrl+Shift+S             | Save in place / to a new file.                                                                                    |
 | Ctrl+K; Command+K on macOS        | Toggle the command palette.                                                                                       |
 | Up / Down, Return                 | Navigate and select in a field list or command palette.                                                           |
-| Escape                            | Dismiss search; otherwise close the open panel, release the probe pin, then leave annotation, one step per press. |
+| Escape                            | Dismiss search; otherwise close the open panel, release the probe pin, then stop painting, one step per press.    |
 | M                                 | Label outlines or filled masks in the slice views.                                                                |
 | Q                                 | Close vv and decide whether to save unsaved labels or extension results.                                          |

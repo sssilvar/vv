@@ -46,13 +46,14 @@ Download the portable `.exe` and pass it a mesh file from a terminal. It extract
 ```sh
 vv mesh.vtk                   # Inspect one mesh
 vv before.vtk after.vtk       # Compare files side by side, each on its own field
-vv -s before.vtk after.vtp    # Split each file into a tile per field
 vv -o atrium.vtk cath.vtk     # Overlay files in one view
 vv ct.nii.gz seg.nii.gz       # Slice views of a volume and its labels
 vv --help                    # Command-line options
 ```
 
-Press **Space** to cycle fields, or to play/pause a time series. **Shift+Space** selects the next field during playback. Right-click a mesh, or press **T**, to switch its pane between one field and a tile per field. The tool rail provides colors, display styles, probing, annotation and snapshots.
+Press **Space** to cycle fields or play a time series. Press **F** to choose fields to compare, or **T** to see them in pages of up to 16.
+
+Choose a label or **Add label** in the legend. Press **B** to [annotate](docs/usage.md#labels), then hold **A** and drag to paint. Release **A** to rotate again.
 
 ## Documentation
 

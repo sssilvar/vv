@@ -3,20 +3,27 @@
 #include "TemporalSource.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <iterator>
 #include <limits>
+#include <locale>
 #include <set>
+#include <sstream>
 #include <vtkCellData.h>
 #include <vtkCellPicker.h>
 #include <vtkDataArray.h>
 #include <vtkDataSetAttributes.h>
+#include <vtkDoubleArray.h>
+#include <vtkFieldData.h>
 #include <vtkGenericCell.h>
 #include <vtkInformation.h>
 #include <vtkInformationObjectBaseKey.h>
 #include <vtkNamedColors.h>
 #include <vtkNew.h>
 #include <vtkPointData.h>
+#include <vtkStringArray.h>
 #include <vtkType.h>
 
 namespace {
@@ -41,32 +48,41 @@ vtkInformationObjectBaseKey* fileTableKey() {
 constexpr char kPaintedField[] = "vv_scalar";
 constexpr std::array<double, 3> kUnpaintedGray = {0.6, 0.6, 0.6};
 
+std::optional<int> paintedHex(double value) {
+  if (value >= 1 && value <= 0x1000000 && value == std::floor(value)) {
+    return static_cast<int>(value) - 1;
+  }
+  return std::nullopt;
+}
+
 CategoryColors paintedColors(const std::set<double>& values) {
   CategoryColors colors;
   for (const double value : values) {
-    const int hex = static_cast<int>(value) - 1;
-    colors[value] = hex < 0 ? kUnpaintedGray
-                            : std::array<double, 3>{(hex >> 16 & 0xFF) / 255.0,
-                                                    (hex >> 8 & 0xFF) / 255.0,
-                                                    (hex & 0xFF) / 255.0};
+    if (value == 0.0) {
+      colors[value] = kUnpaintedGray;
+    } else if (const auto hex = paintedHex(value)) {
+      colors[value] = {
+          (*hex >> 16 & 0xFF) / 255.0, (*hex >> 8 & 0xFF) / 255.0, (*hex & 0xFF) / 255.0};
+    }
   }
   return colors;
 }
 
+vtkDataSetAttributes* attributes(vtkDataSet* mesh, FieldAssociation association) {
+  return association == FieldAssociation::Cell
+             ? static_cast<vtkDataSetAttributes*>(mesh->GetCellData())
+             : static_cast<vtkDataSetAttributes*>(mesh->GetPointData());
+}
+
 } // namespace
+
+std::vector<vtkDataSet*> rawMeshPointers(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes) {
+  return {meshes.begin(), meshes.end()};
+}
 
 vtkDataArray*
 arrayForAssociation(vtkDataSet* mesh, const std::string& name, FieldAssociation association) {
-  if (!mesh) {
-    return nullptr;
-  }
-  vtkDataSetAttributes* attrs = (association == FieldAssociation::Cell)
-                                    ? static_cast<vtkDataSetAttributes*>(mesh->GetCellData())
-                                    : static_cast<vtkDataSetAttributes*>(mesh->GetPointData());
-  if (!attrs) {
-    return nullptr;
-  }
-  return attrs->GetArray(name.c_str());
+  return mesh ? attributes(mesh, association)->GetArray(name.c_str()) : nullptr;
 }
 
 std::optional<CellPoint>
@@ -182,6 +198,8 @@ bool computeScalarGlobalRange(const std::vector<vtkDataSet*>& meshes,
 
     double range[2];
     arr->GetFiniteRange(range);
+    if (!(range[0] <= range[1]) || !std::isfinite(range[0]) || !std::isfinite(range[1]))
+      continue;
     minValue = std::min(minValue, range[0]);
     maxValue = std::max(maxValue, range[1]);
     foundAny = true;
@@ -229,121 +247,284 @@ std::vector<size_t> computeScalarHistogram(const std::vector<vtkDataSet*>& meshe
   return counts;
 }
 
-static bool isIntegerType(vtkDataArray* arr) {
-  const int t = arr->GetDataType();
-  return t == VTK_CHAR || t == VTK_SIGNED_CHAR || t == VTK_UNSIGNED_CHAR || t == VTK_SHORT ||
-         t == VTK_UNSIGNED_SHORT || t == VTK_INT || t == VTK_UNSIGNED_INT || t == VTK_LONG ||
-         t == VTK_UNSIGNED_LONG || t == VTK_LONG_LONG || t == VTK_UNSIGNED_LONG_LONG;
+namespace {
+
+constexpr size_t kMaxCategories = 20;
+
+bool detectsCategories(size_t count, bool hasNaN) {
+  return (count >= 2 || (count == 1 && hasNaN)) && count <= kMaxCategories;
 }
 
-static std::set<double> collectUniqueValues(const std::vector<vtkDataSet*>& meshes,
-                                            const std::string& scalarName,
-                                            FieldAssociation association,
-                                            bool roundToInt,
-                                            int maxUnique,
-                                            bool& hasNaN) {
-  std::set<double> unique;
+// Stop as soon as the field cannot be categorical. Keep counts for edits rather than
+// scanning the whole array again as each digit is typed.
+void collectUsage(ScalarAnalysis& result,
+                  const std::vector<vtkDataSet*>& meshes,
+                  const std::string& name,
+                  FieldAssociation association,
+                  size_t limit) {
+  result.floatValues = true;
   for (vtkDataSet* mesh : meshes) {
-    auto* arr = arrayForAssociation(mesh, scalarName, association);
-    if (!arr || arr->GetNumberOfComponents() != 1)
+    auto* array = arrayForAssociation(mesh, name, association);
+    if (!array || array->GetNumberOfComponents() != 1)
       continue;
-    const vtkIdType n = arr->GetNumberOfTuples();
-    for (vtkIdType i = 0; i < n; ++i) {
-      double v = arr->GetComponent(i, 0);
-      if (!std::isfinite(v)) {
-        hasNaN = hasNaN || std::isnan(v);
+    result.floatValues = result.floatValues && array->GetDataType() == VTK_FLOAT;
+    for (vtkIdType i = 0; i < array->GetNumberOfTuples(); ++i) {
+      const double value = array->GetComponent(i, 0);
+      if (std::isinf(value))
         continue;
-      }
-      if (roundToInt)
-        v = std::round(v);
-      unique.insert(v);
-      if (static_cast<int>(unique.size()) > maxUnique)
-        return unique;
+      auto& use = std::isnan(value) ? result.missing : result.usage[value];
+      if (mesh == meshes.front())
+        ++use.primary;
+      else
+        use.elsewhere = true;
+      if (result.usage.size() > limit)
+        return;
     }
   }
-  return unique;
+}
+
+} // namespace
+
+std::string categoryText(double value) {
+  // Dictionary IDs need full precision. Keep whole IDs in decimal even when an exponent
+  // would use fewer characters.
+  char text[32];
+  const auto result =
+      std::abs(value) <= 0x1p53 && value == std::trunc(value)
+          ? std::to_chars(std::begin(text), std::end(text), value, std::chars_format::fixed, 0)
+          : std::to_chars(std::begin(text), std::end(text), value);
+  return {text, result.ptr};
+}
+
+std::string ScalarAnalysis::displayValue(double value) const {
+  if (!floatValues || value == std::trunc(value))
+    return categoryText(value);
+  char text[32];
+  const auto result = std::to_chars(std::begin(text), std::end(text), static_cast<float>(value));
+  return {text, result.ptr};
+}
+
+std::set<double> ScalarAnalysis::uniqueValues() const {
+  std::set<double> values;
+  for (const auto& item : usage)
+    values.insert(values.end(), item.first);
+  return values;
+}
+
+void restoreTuples(vtkDataArray* array, const TupleChanges& changes) {
+  // Backwards, so a tuple changed twice ends on its first value.
+  for (auto change = changes.rbegin(); change != changes.rend(); ++change) {
+    if (change->first >= 0 && change->first < array->GetNumberOfTuples()) {
+      array->SetTuple1(change->first, change->second);
+    }
+  }
+  array->Modified();
+}
+
+bool ScalarAnalysis::adjust(double value, vtkIdType delta) {
+  if (std::isinf(value))
+    return false;
+  const bool nan = std::isnan(value);
+  auto& use = nan ? missing : usage[value];
+  const bool wasUsed = use.primary > 0;
+  use.primary += delta;
+  const bool used = use.primary > 0;
+  if (!nan && !used && !use.elsewhere)
+    usage.erase(value);
+  return used != wasUsed;
+}
+
+void ScalarAnalysis::readColors(const std::vector<vtkDataSet*>& meshes, const ScalarField& field) {
+  if (field.name == kPaintedField) {
+    fileColors = paintedColors(uniqueValues());
+    return;
+  }
+  for (vtkDataSet* mesh : meshes) {
+    if (auto* table = fileLookupTable(arrayForAssociation(mesh, field.name, field.association))) {
+      fileColors = fileCategoryColors(table, uniqueValues());
+      return;
+    }
+  }
+}
+
+ScalarAnalysis::Usage ScalarAnalysis::usageOf(double value) const {
+  if (std::isnan(value))
+    return missing;
+  const auto at = usage.find(value);
+  return at != usage.end() ? at->second : Usage{};
+}
+
+void ScalarAnalysis::keepOrder(std::vector<Label>& updated) const {
+  if (std::is_sorted(labels.begin(), labels.end(), Label::byValue))
+    std::sort(updated.begin(), updated.end(), Label::byValue);
 }
 
 ScalarAnalysis analyzeScalar(const std::vector<vtkDataSet*>& meshes,
                              const std::string& scalarName,
-                             FieldAssociation association) {
+                             FieldAssociation association,
+                             std::vector<Label> labels) {
   ScalarAnalysis result;
   if (scalarName.empty() || meshes.empty())
     return result;
 
-  // Determine array type from first mesh that has the scalar.
-  bool isInt = false;
-  for (vtkDataSet* mesh : meshes) {
-    auto* arr = arrayForAssociation(mesh, scalarName, association);
-    if (arr && arr->GetNumberOfComponents() == 1) {
-      isInt = isIntegerType(arr);
-      break;
-    }
-  }
-
-  // Integer arrays: collect up to 20 unique (rounded) values.
-  // Float arrays: collect up to 20 unique values (no rounding).
+  // The detection limit must still allow every explicit label to be painted.
   const bool painted = scalarName == kPaintedField;
-  const int limit = painted ? 256 : 20;
-  auto unique = collectUniqueValues(meshes, scalarName, association, isInt, limit, result.hasNaN);
-  const int n = static_cast<int>(unique.size());
-
-  if ((n >= 2 || (n == 1 && result.hasNaN) || painted) && n <= limit) {
+  const size_t limit = std::max(labels.size(), painted ? 256 : kMaxCategories);
+  collectUsage(result, meshes, scalarName, association, limit);
+  const size_t count = result.usage.size();
+  if (count <= limit && (detectsCategories(count, result.hasNaN()) || painted || !labels.empty())) {
     result.categorical = true;
-    result.uniqueValues = std::move(unique);
-    if (painted) {
-      result.fileColors = paintedColors(result.uniqueValues);
-      return result;
+    const bool ascending = std::is_sorted(labels.begin(), labels.end(), Label::byValue);
+    std::set<double> listed;
+    for (const Label& label : labels) {
+      listed.insert(label.value);
+      // A dictionary may contain double IDs even on a float array. Never shorten one
+      // into the same spelling as a different ID.
+      if (result.floatValues &&
+          (std::abs(label.value) > static_cast<double>(std::numeric_limits<float>::max()) ||
+           static_cast<double>(static_cast<float>(label.value)) != label.value))
+        result.floatValues = false;
     }
-    for (vtkDataSet* mesh : meshes) {
-      if (vtkLookupTable* table =
-              fileLookupTable(arrayForAssociation(mesh, scalarName, association))) {
-        result.fileColors = fileCategoryColors(table, result.uniqueValues);
-        break;
-      }
+    for (const auto& item : result.usage) {
+      if (!listed.count(item.first))
+        labels.push_back({item.first, {}});
     }
-  } else if (scalarName.find("phase") != std::string::npos ||
-             scalarName.find("Phase") != std::string::npos) {
-    result.colormap.map = &defaultColormap(ColormapGroup::Cyclic);
+    if (ascending && !listed.empty() && labels.size() > listed.size())
+      std::sort(labels.begin(), labels.end(), Label::byValue);
+    result.labels = std::move(labels);
+    result.readColors(meshes, {scalarName, association});
+  } else {
+    result.usage.clear();
+    if (scalarName.find("phase") != std::string::npos ||
+        scalarName.find("Phase") != std::string::npos)
+      result.colormap.map = &defaultColormap(ColormapGroup::Cyclic);
   }
   return result;
 }
 
-ScalarAnalysis buildCommonCatAnalysis(const std::vector<vtkDataSet*>& meshes) {
-  // Collect all (name, association) fields present across any mesh.
-  std::set<std::pair<std::string, FieldAssociation>> fields;
-  for (vtkDataSet* mesh : meshes) {
-    if (!mesh)
-      continue;
-    if (auto* pd = mesh->GetPointData()) {
-      for (int i = 0; i < pd->GetNumberOfArrays(); ++i) {
-        if (const char* name = pd->GetArrayName(i))
-          fields.insert({name, FieldAssociation::Point});
-      }
-    }
-    if (auto* cd = mesh->GetCellData()) {
-      for (int i = 0; i < cd->GetNumberOfArrays(); ++i) {
-        if (const char* name = cd->GetArrayName(i))
-          fields.insert({name, FieldAssociation::Cell});
-      }
-    }
-  }
+namespace {
 
-  // Union of unique values from every scalar that is itself categorical.
-  std::set<double> unionValues;
-  for (const auto& [name, association] : fields) {
-    ScalarAnalysis a = analyzeScalar(meshes, name, association);
-    if (a.categorical)
-      unionValues.insert(a.uniqueValues.begin(), a.uniqueValues.end());
-  }
+std::optional<Label> readLabel(const std::string& entry) {
+  const size_t split = entry.find('=');
+  std::istringstream number(entry.substr(0, split));
+  number.imbue(std::locale::classic());
+  double value = 0.0;
+  if (!(number >> value) || !number.eof() || !std::isfinite(value))
+    return std::nullopt;
+  return Label{value, split == std::string::npos ? std::string() : entry.substr(split + 1)};
+}
 
-  ScalarAnalysis result;
-  const int n = static_cast<int>(unionValues.size());
-  if (n >= 2 && n <= 20) {
-    result.categorical = true;
-    result.uniqueValues = std::move(unionValues);
+bool dictionary(vtkAbstractArray* array) {
+  auto* strings = vtkStringArray::SafeDownCast(array);
+  if (!strings || strings->GetNumberOfComponents() != 1)
+    return false;
+  for (vtkIdType i = 0; i < strings->GetNumberOfValues(); ++i) {
+    if (readLabel(strings->GetValue(i)))
+      return true;
   }
-  return result;
+  return false;
+}
+
+std::string labelsArrayName(vtkDataSet* mesh, const ScalarField& field) {
+  const bool cell = field.association == FieldAssociation::Cell;
+  auto* other = attributes(mesh, cell ? FieldAssociation::Point : FieldAssociation::Cell);
+  auto* data = mesh->GetFieldData();
+  const std::string name = field.name + ".labels";
+  const std::string stem = field.name + (cell ? ".cell" : ".point");
+  const std::string scoped = stem + ".labels";
+  // A dotted field owns its plain key, even if that would be another field's scoped key.
+  const bool dotted =
+      mesh->GetCellData()->HasArray(stem.c_str()) || mesh->GetPointData()->HasArray(stem.c_str());
+  auto* plain = data->GetAbstractArray(name.c_str());
+  auto* qualified = data->GetAbstractArray(scoped.c_str());
+  const bool shared = other->HasArray(field.name.c_str());
+  const bool ownsPlain = (!shared || !cell) && dictionary(plain);
+  if (!dotted && (shared || !ownsPlain) && dictionary(qualified))
+    return scoped;
+  // A point field may have been labelled before annotation added a cell field.
+  if (ownsPlain)
+    return name;
+
+  // A numbered key cannot be a plain or scoped key. Find it again even after a
+  // transform removed the dotted field that made disambiguation necessary.
+  std::string alternate;
+  for (size_t suffix = 1;; ++suffix) {
+    alternate = scoped + "." + std::to_string(suffix);
+    auto* existing = data->GetAbstractArray(alternate.c_str());
+    if (!existing)
+      break;
+    if (dictionary(existing))
+      return alternate;
+  }
+  if (!shared && !plain)
+    return name;
+  if (!dotted && !qualified)
+    return scoped;
+  return alternate;
+}
+
+void writeLabels(vtkDataSet* mesh, const ScalarField& field, const std::vector<Label>& labels) {
+  const auto key = labelsArrayName(mesh, field);
+  if (labels.empty()) {
+    mesh->GetFieldData()->RemoveArray(key.c_str());
+    return;
+  }
+  vtkNew<vtkStringArray> stored;
+  stored->SetName(key.c_str());
+  for (const Label& label : labels) {
+    const std::string value = categoryText(label.value);
+    stored->InsertNextValue(label.name.empty() ? value : value + "=" + label.name);
+  }
+  mesh->GetFieldData()->AddArray(stored);
+}
+
+} // namespace
+
+void replaceScalar(vtkDataSet* mesh, const ScalarField& source, const std::string& target) {
+  auto* data = attributes(mesh, source.association);
+  auto* metadata = mesh->GetFieldData();
+  const auto from = labelsArrayName(mesh, source);
+  const auto into = labelsArrayName(mesh, {target, source.association});
+  if (vtkStringArray::SafeDownCast(metadata->GetAbstractArray(into.c_str())))
+    metadata->RemoveArray(into.c_str());
+  if (auto* labels = vtkStringArray::SafeDownCast(metadata->GetAbstractArray(from.c_str())))
+    labels->SetName(into.c_str());
+  data->RemoveArray(target.c_str());
+  data->GetArray(source.name.c_str())->SetName(target.c_str());
+  data->SetActiveScalars(target.c_str());
+}
+
+std::vector<Label> storedLabels(vtkDataSet* mesh, const ScalarField& field) {
+  std::vector<Label> labels;
+  if (!mesh || !attributes(mesh, field.association)->HasArray(field.name.c_str())) {
+    return labels;
+  }
+  auto* stored = vtkStringArray::SafeDownCast(
+      mesh->GetFieldData()->GetAbstractArray(labelsArrayName(mesh, field).c_str()));
+  std::set<double> seen;
+  for (vtkIdType i = 0; stored && i < stored->GetNumberOfValues(); ++i) {
+    if (auto entry = readLabel(stored->GetValue(i)); entry && seen.insert(entry->value).second)
+      labels.push_back(std::move(*entry));
+  }
+  return labels;
+}
+
+void storeLabels(vtkDataSet* mesh, const ScalarField& field, const ScalarAnalysis& analysis) {
+  if (!mesh) {
+    return;
+  }
+  const std::vector<Label>& labels = analysis.labels;
+  // Only the first part is exported. A value used solely elsewhere needs a label here.
+  const bool plain = detectsCategories(analysis.usage.size(), analysis.missing.primary > 0) &&
+                     std::is_sorted(labels.begin(), labels.end(), Label::byValue) &&
+                     std::all_of(labels.begin(), labels.end(), [&analysis](const Label& label) {
+                       return label.name.empty() && analysis.usageOf(label.value).primary > 0;
+                     });
+  if (plain || !analysis.categorical) {
+    mesh->GetFieldData()->RemoveArray(labelsArrayName(mesh, field).c_str());
+  } else {
+    writeLabels(mesh, field, labels);
+  }
 }
 
 CategoryColors fileCategoryColors(vtkLookupTable* table, const std::set<double>& values) {
@@ -379,50 +560,52 @@ vtkLookupTable* fileLookupTable(vtkDataArray* array) {
              : nullptr;
 }
 
-vtkSmartPointer<vtkLookupTable> createCategoricalLookupTable(const std::set<double>& uniqueValues,
-                                                             const CategoryColoring& coloring,
-                                                             const CategoryColors& fileColors) {
-  auto lut = vtkSmartPointer<vtkLookupTable>::New();
-  lut->SetNumberOfTableValues(static_cast<vtkIdType>(uniqueValues.size()));
-  lut->SetIndexedLookup(1);
-  lut->SetNanColor(coloring.nanColor[0], coloring.nanColor[1], coloring.nanColor[2], 1.0);
-
-  size_t rank = 0;
-  for (const double v : uniqueValues) {
-    const std::array<double, 3> c = categoryColor(coloring, fileColors, v, rank);
-    lut->SetTableValue(static_cast<vtkIdType>(rank), c[0], c[1], c[2], 1.0);
-    // Annotation label: show integer if the value is whole, else decimal.
-    char label[32];
-    if (v == std::floor(v)) {
-      std::snprintf(label, sizeof(label), "%g", v);
-    } else {
-      std::snprintf(label, sizeof(label), "%.3g", v);
-    }
-    lut->SetAnnotation(v, label);
-    ++rank;
-  }
-  lut->Build();
-  return lut;
-}
-
 vtkSmartPointer<vtkLookupTable> buildLookupTable(const std::string& scalarName,
                                                  const ScalarAnalysis& analysis,
                                                  const double range[2]) {
   if (!analysis.categorical)
     return createColormapLookupTable(analysis.colormap, range);
-  auto lut =
-      createCategoricalLookupTable(analysis.uniqueValues, analysis.coloring, analysis.fileColors);
-  // A painted category is named by its color.
-  if (scalarName == kPaintedField) {
-    for (const double v : analysis.uniqueValues) {
-      const int hex = static_cast<int>(v) - 1;
-      if (hex >= 0) {
-        char label[8];
-        std::snprintf(label, sizeof(label), "#%06x", hex & 0xFFFFFF);
-        lut->SetAnnotation(v, label);
+
+  // Palette ranks follow numeric order, independent of the legend's order.
+  std::vector<const Label*> sorted;
+  sorted.reserve(analysis.labels.size());
+  for (const Label& label : analysis.labels)
+    sorted.push_back(&label);
+  std::sort(sorted.begin(), sorted.end(), [](const Label* a, const Label* b) {
+    return Label::byValue(*a, *b);
+  });
+
+  auto lut = vtkSmartPointer<vtkLookupTable>::New();
+  const auto count = static_cast<vtkIdType>(sorted.size());
+  lut->SetNumberOfTableValues(count);
+  lut->SetIndexedLookup(1);
+  const auto& nan = analysis.coloring.nanColor;
+  lut->SetNanColor(nan[0], nan[1], nan[2], 1.0);
+  vtkNew<vtkDoubleArray> values;
+  vtkNew<vtkStringArray> names;
+  values->SetNumberOfValues(count);
+  names->SetNumberOfValues(count);
+  for (size_t rank = 0; rank < sorted.size(); ++rank) {
+    const Label& label = *sorted[rank];
+    const auto row = static_cast<vtkIdType>(rank);
+    const auto rgb = categoryColor(analysis.coloring, analysis.fileColors, label.value, rank);
+    lut->SetTableValue(row, rgb[0], rgb[1], rgb[2], 1.0);
+    values->SetValue(row, label.value);
+    std::string text = analysis.displayValue(label.value);
+    if (!label.name.empty()) {
+      text += " " + label.name;
+    } else if (scalarName == kPaintedField) {
+      if (const auto hex = paintedHex(label.value)) {
+        char color[8];
+        std::snprintf(color, sizeof(color), "#%06x", static_cast<unsigned>(*hex) & 0xFFFFFFU);
+        text = color;
       }
     }
+    names->SetValue(row, text);
   }
+  // SetAnnotation rebuilds VTK's index on every call. Install the final arrays once.
+  lut->SetAnnotations(values, names);
+  lut->Build();
   return lut;
 }
 

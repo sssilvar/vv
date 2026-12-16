@@ -172,14 +172,13 @@ target_link_libraries(vv_mesh PRIVATE vv_options)
 
 # Overlay widgets: Qt only, so the widget tests run them without VTK or OpenGL.
 add_library(vv_ui STATIC
-  src/AnnotationBar.cpp
+  src/BrushBar.cpp
+  src/KeyHints.cpp
   src/ColorControl.cpp
   src/ColorBarWidget.cpp
   src/ColorPanel.cpp
   src/Colormaps.cpp
   src/CommandPalette.cpp
-  src/FieldChip.cpp
-  src/KeyHints.cpp
   src/LayersPanel.cpp
   src/LucideIcon.cpp
   src/Menu.cpp
@@ -194,14 +193,13 @@ add_library(vv_ui STATIC
   src/SearchList.cpp
   src/StylePanel.cpp
   src/ToolRail.cpp
-  src/include/AnnotationBar.h
+  src/include/BrushBar.h
+  src/include/KeyHints.h
   src/include/ColorControl.h
   src/include/ColorBarWidget.h
   src/include/ColorPanel.h
   src/include/Colormaps.h
   src/include/CommandPalette.h
-  src/include/FieldChip.h
-  src/include/KeyHints.h
   src/include/LayersPanel.h
   src/include/LucideIcon.h
   src/include/Menu.h
@@ -223,13 +221,15 @@ target_include_directories(vv_ui PUBLIC src/include)
 target_link_libraries(vv_ui PUBLIC Qt${QT_VERSION_MAJOR}::Widgets PRIVATE vv_options)
 
 add_library(vv_viewer STATIC
+  src/Labels.cpp
   src/MeshRenderer.cpp
   src/RegionBorders.cpp
   src/ScalarVizUtils.cpp
   src/SliceView.cpp
   src/ViewerWindow.cpp
   src/VolumeScene.cpp
-  src/include/FacetPages.h
+  src/include/Labels.h
+  src/include/TileGrid.h
   src/include/MeshRenderer.h
   src/include/ProbeTrace.h
   src/include/RegionBorders.h

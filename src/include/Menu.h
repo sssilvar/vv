@@ -41,7 +41,8 @@ protected:
 
 /// vv's menu: rows on a card inside the view, in place of a window of the platform's.
 /// While open it covers its parent, so a press beside the card closes it instead of
-/// reaching what lies under it; Esc and a resize of the parent close it too.
+/// reaching what lies under it; Esc and a resize of the parent close it too. A row with
+/// a box toggles and leaves the menu open.
 class Menu : public SearchPopup {
   Q_OBJECT
 
@@ -53,11 +54,11 @@ public:
   /// when none does.
   static Menu* of(QWidget* widget);
 
-  /// Show items, the current one highlighted, from anchor, a rectangle of the screen. The
-  /// item the user picks runs after the menu closed, so it may open the menu
-  /// again for a second level. search is the placeholder of a search field over the rows,
-  /// which an empty one leaves out. header shows over everything and is deleted when the
-  /// menu closes.
+  /// Show items, the first current or checked one highlighted, from anchor, a rectangle of
+  /// the screen. The item the user picks runs after the menu closed, so it may open the
+  /// menu again for a second level. search is the placeholder of a search field over the
+  /// rows, which an empty one leaves out. header shows over everything and is deleted when
+  /// the menu closes.
   void open(const QRect& anchor,
             MenuSide side,
             std::vector<MenuItem> items,
@@ -72,6 +73,11 @@ public:
     open(QRect(at, QSize(0, 0)), MenuSide::Beside, std::move(items), search, header);
   }
 
+  /// For the open menu, whose rows have boxes: while its search leaves several of them, at
+  /// most limit, a first row saying label, its %1 their count, that closes the menu and
+  /// runs all with their items' indices.
+  void offerMatches(const QString& label, int limit, std::function<void(std::vector<int>)> all);
+
 protected:
   bool event(QEvent* ev) override;
   bool eventFilter(QObject* watched, QEvent* ev) override;
@@ -80,6 +86,7 @@ private:
   void place() override;
 
   QWidget* header_ = nullptr;
+  std::function<void(std::vector<int>)> matches_;
   QRect anchor_; // in this widget's coordinates
   MenuSide side_ = MenuSide::Over;
 };

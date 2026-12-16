@@ -21,6 +21,7 @@
 #include <vtkCellData.h>
 #include <vtkCellType.h>
 #include <vtkCommand.h>
+#include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkIntArray.h>
@@ -34,16 +35,22 @@
 #include <vtkRenderWindowInteractor.h>
 #include <vtkRendererCollection.h>
 #include <vtkShaderProperty.h>
+#include <vtkStringArray.h>
 #include <vtkUnstructuredGrid.h>
 
 namespace {
-// Shows field in the first pane and returns its index among the scene's fields.
+// Shows field alone in the first pane and returns its index among the scene's fields.
 size_t show(MeshRenderer& renderer, const ScalarField& field) {
   const size_t index = renderer.findField(field).value();
-  const std::vector<size_t>& fields = renderer.panes().front().fields;
-  renderer.showField(
-      0, static_cast<int>(std::find(fields.begin(), fields.end(), index) - fields.begin()));
+  renderer.showFields(0, {index});
   return index;
+}
+
+// A tile for every field of every pane.
+void showEveryField(MeshRenderer& renderer) {
+  for (size_t pane = 0; pane < renderer.panes().size(); ++pane) {
+    renderer.showFields(pane, renderer.panes()[pane].fields);
+  }
 }
 
 vtkLookupTable* lutOf(const MeshRenderer& renderer, size_t field) {
@@ -140,7 +147,7 @@ bool checkColormaps(MeshRenderer& renderer) {
     }
     mesh->GetPointData()->AddArray(field);
   }
-  renderer.setup({mesh}, {{"ramp", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
+  renderer.setup({mesh}, {{"ramp", {0}}}, {{0.0, 0.5, 1.0}});
 
   const Colormap& rainbow = defaultColormap(ColormapGroup::Sequential);
   const Colormap& viridis = *findColormap("viridis");
@@ -315,15 +322,16 @@ bool checkSurfaceLook(MeshRenderer& renderer, vtkRenderWindowInteractor* interac
     return false;
   }
 
-  // A scene set up later, here a split pane, takes the look in force.
+  // A scene set up later, here with a tile per field, takes the look in force.
   renderer.setSurfaceLook({SurfaceStyle::Glass, 0.4, 0.5});
   vtkSmartPointer<vtkDataSet> mesh = renderer.getPrimaryMesh();
-  renderer.setup({mesh}, {{"ramp", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Split);
+  renderer.setup({mesh}, {{"ramp", {0}}}, {{0.0, 0.5, 1.0}});
+  showEveryField(renderer);
   const bool everyActorGlass = std::all_of(renderer.context.actors.begin(),
                                            renderer.context.actors.end(),
                                            [](const auto& actor) { return glassShaded(actor); });
   if (!actorsAre(VTK_SURFACE, false, 0.5) || !peeling(true) || !everyActorGlass) {
-    std::cerr << "The split pane did not take the surface style\n";
+    std::cerr << "The later scene did not take the surface style\n";
     return false;
   }
   return checkGlassInteraction(renderer, interactor);
@@ -441,9 +449,9 @@ bool readsCell6(const std::optional<ProbeHit>& hit, const char* field, double va
 bool checkProbe(MeshRenderer& renderer) {
   const vtkSmartPointer<vtkPolyData> mesh = probeSquare();
   renderer.context.window->SetSize(800, 400);
-  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
+  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}});
 
-  renderer.showField(0, -1);
+  renderer.showFields(0, {});
   std::optional<ProbeHit> hit = probeSquareAt(renderer, renderer.getRenderer());
   if (!hit || hit->cell != 6 || !hit->field.empty()) {
     std::cerr << "Probing the plain mesh did not find cell 6 alone\n";
@@ -467,11 +475,9 @@ bool checkProbe(MeshRenderer& renderer) {
 
   // Each file's pane reads its own mesh and the field it shows, though the shared camera
   // lines the meshes up.
-  renderer.setup({mesh, mesh},
-                 {{"first", {0}}, {"second", {1}}},
-                 {{0.0, 0.5, 1.0}, {0.0, 0.5, 1.0}},
-                 PaneMode::Single);
-  renderer.showField(1, 1);
+  renderer.setup(
+      {mesh, mesh}, {{"first", {0}}, {"second", {1}}}, {{0.0, 0.5, 1.0}, {0.0, 0.5, 1.0}});
+  renderer.showFields(1, {renderer.panes()[1].fields[1]});
   vtkRenderer* first = renderer.getRenderer();
   vtkRenderer* second = renderer.tiles()[renderer.panes()[1].firstTile].renderer;
   hit = probeSquareAt(renderer, second);
@@ -487,8 +493,9 @@ bool checkProbe(MeshRenderer& renderer) {
     return false;
   }
 
-  // Each tile of a split pane reads its own field.
-  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Split);
+  // Each tile of a pane reads its own field.
+  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}});
+  showEveryField(renderer);
   if (shownTiles(renderer) != std::vector<size_t>{0, 1} ||
       !readsCell6(probeSquareAt(renderer, renderer.tiles()[0].renderer), "lat", 36.0) ||
       !readsCell6(probeSquareAt(renderer, renderer.tiles()[1].renderer), "region", 9.25)) {
@@ -502,10 +509,11 @@ bool sameViewport(const double* a, const double* b) {
   return std::equal(a, a + 4, b, [](double x, double y) { return std::abs(x - y) < 1e-12; });
 }
 
-// A split pane pages its fields through the same tiles, above the pager's strip; fields
-// keep their colors and clip range off the page, and the camera stays where it was. Each
-// pane keeps its own mode and field unless the panes are linked.
-bool checkSplitPages(MeshRenderer& renderer) {
+// A pane shows the fields it is given, a tile each in that order, in a grid above the
+// pager's strip; one field or none fills the pane. Fields keep their colors and clip
+// range while off the view, and the camera stays where it was. Each pane keeps its own
+// fields unless the panes are linked.
+bool checkShownFields(MeshRenderer& renderer) {
   const vtkSmartPointer<vtkPolyData> mesh = probeSquare();
   vtkDataArray* lat = mesh->GetPointData()->GetArray("lat");
   for (const char* name : {"f1", "f2", "f3"}) {
@@ -514,13 +522,11 @@ bool checkSplitPages(MeshRenderer& renderer) {
     field->SetName(name);
     mesh->GetPointData()->AddArray(field);
   }
-  // Two tiles of at least 280 x 220 fit above the strip, so f1, f2, f3, lat and the cell
-  // field region page as two, two and one.
   renderer.context.window->SetSize(600, 400);
   LayoutMetrics metrics;
   metrics.pagerStrip = 60;
   renderer.setLayoutMetrics(metrics);
-  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Split);
+  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}});
   const Pane& pane = renderer.panes().front();
   const std::vector<Tile>& tiles = renderer.tiles();
   const auto names = [&renderer, &tiles]() {
@@ -532,14 +538,17 @@ bool checkSplitPages(MeshRenderer& renderer) {
     }
     return shown;
   };
-  double firstCell[4];
-  double secondCell[4];
-  std::copy_n(tiles[0].viewport, 4, firstCell);
-  std::copy_n(tiles[1].viewport, 4, secondCell);
-  if (pane.pageCount() != 3 || pane.pageSize != 2 || tiles.size() != 5 ||
-      names() != std::vector<std::string>{"f1", "f2"} || firstCell[1] < 0.15 - 1e-12 ||
-      secondCell[1] < 0.15 - 1e-12) {
-    std::cerr << "The first page did not show the first two fields above the strip\n";
+  const auto indexOf = [&renderer](const char* name, FieldAssociation association) {
+    return renderer.findField({name, association}).value();
+  };
+  const size_t f1 = indexOf("f1", FieldAssociation::Point);
+  const size_t f2 = indexOf("f2", FieldAssociation::Point);
+  const size_t f3 = indexOf("f3", FieldAssociation::Point);
+  const size_t region = indexOf("region", FieldAssociation::Cell);
+  // A tile for each of the five fields and one for a field added later.
+  if (tiles.size() != 6 || names() != std::vector<std::string>{"f1"} ||
+      !sameViewport(tiles[0].viewport, pane.viewport)) {
+    std::cerr << "The pane did not open on its first field over the whole pane\n";
     return false;
   }
 
@@ -551,11 +560,14 @@ bool checkSplitPages(MeshRenderer& renderer) {
   }
   camera->Azimuth(30.0);
   const vtkMTimeType cameraTime = camera->GetMTime();
-  renderer.stepPane(0, 1);
-  if (names() != std::vector<std::string>{"f3", "lat"} ||
-      !sameViewport(tiles[0].viewport, firstCell) || !sameViewport(tiles[1].viewport, secondCell) ||
-      camera->GetMTime() != cameraTime) {
-    std::cerr << "The second page did not show the next two fields in the same cells\n";
+  // Two tiles side by side above the strip, in the order given.
+  renderer.showFields(0, {f3, f1});
+  const double left[4] = {0.0, 0.15, 0.5, 1.0};
+  const double right[4] = {0.5, 0.15, 1.0, 1.0};
+  if (names() != std::vector<std::string>{"f3", "f1"} || !sameViewport(tiles[0].viewport, left) ||
+      !sameViewport(tiles[1].viewport, right) || tiles[2].renderer->GetDraw() ||
+      tiles[2].renderer->GetInteractive() || camera->GetMTime() != cameraTime) {
+    std::cerr << "Two fields did not show side by side above the strip\n";
     return false;
   }
   camera->Azimuth(-30.0);
@@ -565,77 +577,51 @@ bool checkSplitPages(MeshRenderer& renderer) {
     return false;
   }
 
-  const size_t f3 = renderer.findField({"f3", FieldAssociation::Point}).value();
-  const size_t region = renderer.findField({"region", FieldAssociation::Cell}).value();
   if (!renderer.setColormap(f3, "viridis", true) || renderer.setColormap(f3, "missing", false) ||
       renderer.setColormap(999, "viridis", false) ||
       renderer.setColormap(region, "viridis", false) || !renderer.setClipRange(f3, 20.0, 60.0)) {
     std::cerr << "Colormap selection accepted invalid input or rejected a continuous field\n";
     return false;
   }
-  renderer.stepPane(0, -1);
-  renderer.stepPane(0, 1);
+  renderer.showFields(0, {region});
+  renderer.showFields(0, {f1, f3});
   const SceneField& colored = renderer.fields()[f3];
   const double* lutRange = colored.lut->GetRange();
   if (colored.analysis.colormap.map != findColormap("viridis") ||
       !colored.analysis.colormap.reversed || colored.clipRange[0] != 20.0 ||
       colored.clipRange[1] != 60.0 || lutRange[0] != 20.0 || lutRange[1] != 60.0 ||
-      renderer.context.actors[tiles[0].firstActor]->GetMapper()->GetLookupTable() != colored.lut ||
+      renderer.context.actors[tiles[1].firstActor]->GetMapper()->GetLookupTable() != colored.lut ||
       renderer.fields()[f3 + 1].analysis.colormap.map == findColormap("viridis")) {
-    std::cerr << "A field's colors or clip range did not survive a page round trip\n";
+    std::cerr << "A field's colors or clip range did not survive leaving the view\n";
     return false;
   }
 
-  // The last page's one field leaves the second tile undrawn; the next step wraps.
-  renderer.stepPane(0, 1);
-  if (names() != std::vector<std::string>{"region"} || tiles[1].renderer->GetDraw() ||
-      tiles[1].renderer->GetInteractive()) {
-    std::cerr << "The last page drew a tile without a field\n";
+  // A field the pane lacks and a repeat are left out; no field is plain geometry.
+  renderer.showFields(0, {f2, 99, f2, region});
+  if (names() != std::vector<std::string>{"f2", "region"}) {
+    std::cerr << "A missing or repeated field got a tile\n";
     return false;
   }
-  renderer.stepPane(0, 1);
-  if (names() != std::vector<std::string>{"f1", "f2"}) {
-    std::cerr << "Paging did not wrap\n";
-    return false;
-  }
-
-  // Single shows the page's first field over the whole pane, and steps through plain
-  // geometry too; Split takes up the page holding the field shown.
-  renderer.showField(0, 3);
-  renderer.setPaneMode(0, PaneMode::Single);
-  if (names() != std::vector<std::string>{"f3"} ||
-      !sameViewport(tiles[0].viewport, pane.viewport) || pane.pageCount() != 6) {
-    std::cerr << "A single pane did not show one field over the whole pane\n";
-    return false;
-  }
-  renderer.stepPane(0, -3);
-  if (pane.first != -1 || !names().empty() || shownTiles(renderer) != std::vector<size_t>{0}) {
-    std::cerr << "A single pane did not step back to plain geometry\n";
-    return false;
-  }
-  renderer.showField(0, 3);
-  renderer.setPaneMode(0, PaneMode::Split);
-  if (names() != std::vector<std::string>{"f3", "lat"}) {
-    std::cerr << "Splitting did not show the page holding the field\n";
+  renderer.showFields(0, {});
+  if (!pane.shown.empty() || !names().empty() || shownTiles(renderer) != std::vector<size_t>{0} ||
+      !sameViewport(tiles[0].viewport, pane.viewport)) {
+    std::cerr << "No field did not show plain geometry over the whole pane\n";
     return false;
   }
 
-  // Two files: one split, the other single, each on its own field.
+  // Two files, each on its own fields.
   renderer.context.window->SetSize(1200, 400);
-  renderer.setup(
-      {mesh, mesh}, {{"a", {0}}, {"b", {1}}}, {{0.0, 0.5, 1.0}, {0.0, 0.5, 1.0}}, PaneMode::Single);
-  renderer.setPaneMode(0, PaneMode::Split);
-  renderer.showField(1, 4);
+  renderer.setup({mesh, mesh}, {{"a", {0}}, {"b", {1}}}, {{0.0, 0.5, 1.0}, {0.0, 0.5, 1.0}});
+  renderer.showFields(0, {f1, f2});
+  renderer.showFields(1, {region});
   const std::vector<Pane>& panes = renderer.panes();
-  if (panes[0].mode != PaneMode::Split || panes[1].mode != PaneMode::Single ||
-      names() != std::vector<std::string>{"f1", "f2", "region"} || panes[0].viewport[2] != 0.5 ||
+  if (names() != std::vector<std::string>{"f1", "f2", "region"} || panes[0].viewport[2] != 0.5 ||
       panes[1].viewport[0] != 0.5) {
-    std::cerr << "Panes did not keep their own mode and field\n";
+    std::cerr << "Panes did not keep their own fields\n";
     return false;
   }
   // A field's colors are the same in every pane that shows it.
-  renderer.showField(1, 0);
-  const size_t f1 = renderer.findField({"f1", FieldAssociation::Point}).value();
+  renderer.showFields(1, {f1});
   if (!renderer.setColormap(f1, "magma", true)) {
     return false;
   }
@@ -646,18 +632,16 @@ bool checkSplitPages(MeshRenderer& renderer) {
       return false;
     }
   }
-  // Linked, the other pane follows to the page holding the field, or to plain geometry
-  // when it shows one field.
+  // Linked, the other pane shows the same fields, and plain geometry too.
   renderer.setFieldsLinked(true);
-  renderer.showField(1, 3);
-  if (names() != std::vector<std::string>{"f3", "lat", "lat"}) {
-    std::cerr << "A linked pane did not follow to the field\n";
+  renderer.showFields(1, {f3, region});
+  if (names() != std::vector<std::string>{"f3", "region", "f3", "region"}) {
+    std::cerr << "A linked pane did not follow to the fields\n";
     return false;
   }
-  renderer.showField(1, -1);
-  renderer.stepPane(0, 1);
-  if (names() != std::vector<std::string>{"region", "region"}) {
-    std::cerr << "A linked pane did not follow a page step\n";
+  renderer.showFields(1, {});
+  if (!names().empty()) {
+    std::cerr << "A linked pane did not follow to plain geometry\n";
     return false;
   }
   renderer.setFieldsLinked(false);
@@ -670,7 +654,7 @@ bool checkSplitPages(MeshRenderer& renderer) {
 bool checkPin(MeshRenderer& renderer) {
   const vtkSmartPointer<vtkPolyData> mesh = probeSquare();
   renderer.context.window->SetSize(400, 400);
-  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
+  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}});
   show(renderer, {"lat", FieldAssociation::Point});
   vtkRenderer* panel = renderer.getRenderer();
   const std::optional<ProbeHit> pin = probeSquareAt(renderer, panel);
@@ -865,7 +849,7 @@ bool checkGlass(MeshRenderer& renderer) {
     mesh->GetPoints()->SetPoint(row * 5 + 4, 1.0, row / 4.0, 0.25);
   }
   renderer.setSurfaceLook({SurfaceStyle::Solid, 0.6, 0.3});
-  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
+  renderer.setup({mesh}, {{"square", {0}}}, {{0.0, 0.5, 1.0}});
   show(renderer, {"lat", FieldAssociation::Point});
   vtkRenderer* panel = renderer.getRenderer();
   const auto outline = [&renderer, panel]() -> vtkActor* {
@@ -962,8 +946,7 @@ vtkSmartPointer<vtkPolyData> categoricalCells(const char* name, int categories) 
 bool checkPaneFields(MeshRenderer& renderer) {
   renderer.setup({categoricalCells("zones", 3), categoricalCells("regions", 5)},
                  {{"a", {0}}, {"b", {1}}},
-                 {{0.0, 0.5, 1.0}, {0.0, 0.5, 1.0}},
-                 PaneMode::Single);
+                 {{0.0, 0.5, 1.0}, {0.0, 0.5, 1.0}});
   const size_t zones = renderer.findField({"zones", FieldAssociation::Cell}).value();
   const size_t regions = renderer.findField({"regions", FieldAssociation::Cell}).value();
   const std::vector<Pane>& panes = renderer.panes();
@@ -980,11 +963,11 @@ bool checkPaneFields(MeshRenderer& renderer) {
     std::cerr << "The panes do not show their own fields side by side\n";
     return false;
   }
-  // Stepping one pane leaves the other's field.
-  renderer.stepPane(0, 1);
-  if (panes[0].first != -1 || panes[1].first != 0 ||
+  // One pane's fields leave the other's.
+  renderer.showFields(0, {});
+  if (!panes[0].shown.empty() || panes[1].shown != std::vector<size_t>{regions} ||
       renderer.context.actors.front()->GetMapper()->GetScalarVisibility()) {
-    std::cerr << "Stepping a pane changed the other, or kept its field\n";
+    std::cerr << "Showing plain geometry in a pane changed the other, or kept its field\n";
     return false;
   }
   return true;
@@ -1004,38 +987,18 @@ int outlineActors(const Tile& tile, const vtkPolyData* lines) {
   return count;
 }
 
-// A Single pane stacks its references right of its first tile, which keeps the left half,
-// and draws the outline over the references only.
-bool checkReferences(MeshRenderer& renderer) {
+// The outline draws, cased, over the first pane's tiles but its own field's while they show.
+bool checkOutline(MeshRenderer& renderer) {
   renderer.context.window->SetSize(1200, 800);
   renderer.setLayoutMetrics({});
-  renderer.setup({probeSquare()}, {{"square", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
-  const size_t lat = renderer.findField({"lat", FieldAssociation::Point}).value();
-  const size_t region = renderer.findField({"region", FieldAssociation::Cell}).value();
-  const Pane& pane = renderer.panes().front();
+  renderer.setup({probeSquare()}, {{"square", {0}}}, {{0.0, 0.5, 1.0}});
+  showEveryField(renderer);
   const std::vector<Tile>& tiles = renderer.tiles();
-  // The first tile and a reference per field, though a page of two fields needs two.
-  if (tiles.size() != 3 || !renderer.setReferences(0, {region, lat})) {
-    std::cerr << "A pane of two fields has no tile for each reference\n";
-    return false;
-  }
-  const double left[4] = {0.0, 0.0, 0.5, 1.0};
-  const double top[4] = {0.5, 0.5, 1.0, 1.0};
-  const double bottom[4] = {0.5, 0.0, 1.0, 0.5};
-  if (shownTiles(renderer) != std::vector<size_t>{0, 1, 2} || tiles[0].reference ||
-      !tiles[1].reference || !tiles[2].reference ||
-      tiles[0].field != pane.fields[static_cast<size_t>(pane.first)] || tiles[1].field != region ||
-      tiles[2].field != lat || !sameViewport(tiles[0].viewport, left) ||
-      !sameViewport(tiles[1].viewport, top) || !sameViewport(tiles[2].viewport, bottom)) {
-    std::cerr << "The references are not stacked right of the first tile\n";
-    return false;
-  }
-
   vtkNew<vtkPolyData> lines;
-  renderer.setReferenceOutline(lines);
-  if (outlineActors(tiles[0], lines) != 0 || outlineActors(tiles[1], lines) != 2 ||
-      outlineActors(tiles[2], lines) != 2) {
-    std::cerr << "The outline is not drawn, cased, over the references alone\n";
+  renderer.setOutline(lines, tiles[0].field);
+  if (shownTiles(renderer) != std::vector<size_t>{0, 1} || outlineActors(tiles[0], lines) != 0 ||
+      outlineActors(tiles[1], lines) != 2) {
+    std::cerr << "The outline is not drawn, cased, over the other field's tile alone\n";
     return false;
   }
   renderer.setPartVisible(0, false);
@@ -1044,15 +1007,226 @@ bool checkReferences(MeshRenderer& renderer) {
     return false;
   }
   renderer.setPartVisible(0, true);
-
-  const double whole[4] = {0.0, 0.0, 1.0, 1.0};
-  if (renderer.setReferences(0, {region, lat, region, lat}) || renderer.setReferences(0, {99}) ||
-      !renderer.setReferences(0, {}) || shownTiles(renderer) != std::vector<size_t>{0} ||
-      !sameViewport(tiles[0].viewport, whole) || outlineActors(tiles[1], lines) != 0) {
-    std::cerr << "References were not refused or cleared as asked\n";
+  renderer.showFields(0, {renderer.panes().front().fields.front()});
+  if (outlineActors(tiles[1], lines) != 0) {
+    std::cerr << "The outline shows in a tile that is not\n";
     return false;
   }
-  renderer.setReferenceOutline(nullptr);
+  showEveryField(renderer);
+  if (outlineActors(tiles[1], lines) != 2) {
+    std::cerr << "The outline did not return with its tile\n";
+    return false;
+  }
+  renderer.setOutline(nullptr);
+  if (outlineActors(tiles[1], lines) != 0) {
+    std::cerr << "The outline stayed after it was removed\n";
+    return false;
+  }
+  return true;
+}
+
+// A field's labels list the values its mesh holds and those waiting for a first cell, in
+// the order given, each colored by its value whether the mesh holds it or not.
+bool checkLabels(MeshRenderer& renderer) {
+  if (categoryText(100000.0) != "100000") {
+    std::cerr << "A whole label ID used scientific notation\n";
+    return false;
+  }
+  // Editing a name starts with the displayed value. Rounding it would also recode the mesh.
+  for (const double value : {1.23456789, 1234567.0, 0.10000000149011612}) {
+    if (std::stod(categoryText(value)) != value) {
+      std::cerr << "Renaming a label would change its value\n";
+      return false;
+    }
+  }
+  const auto mesh = categoricalCells("zones", 3); // 0, 10 and 20
+  renderer.setup({mesh}, {{"a", {0}}}, {{0.0, 0.5, 1.0}});
+  const size_t zones = renderer.findField({"zones", FieldAssociation::Cell}).value();
+  const auto values = [&renderer](size_t field) {
+    std::vector<double> listed;
+    for (const Label& label : renderer.fields()[field].analysis.labels) {
+      listed.push_back(label.value);
+    }
+    return listed;
+  };
+  if (values(zones) != std::vector<double>{0.0, 10.0, 20.0}) {
+    std::cerr << "A category field does not list its values as labels\n";
+    return false;
+  }
+  double before[4];
+  lutOf(renderer, zones)->GetAnnotationColor(vtkVariant(10.0), before);
+  // A label the mesh lacks, first in a list that is not ascending: the order holds, and the
+  // value the list left out joins its end.
+  renderer.setLabels(zones, {{5.0, "scar"}, {20.0, {}}, {0.0, "LA"}});
+  const ScalarAnalysis& analysis = renderer.fields()[zones].analysis;
+  vtkLookupTable* lut = lutOf(renderer, zones);
+  double after[4];
+  lut->GetAnnotationColor(vtkVariant(10.0), after);
+  if (values(zones) != std::vector<double>{5.0, 20.0, 0.0, 10.0} ||
+      analysis.uniqueValues() != std::set<double>{0.0, 10.0, 20.0} ||
+      lut->GetAnnotatedValueIndex(5.0) < 0 ||
+      std::string(lut->GetAnnotation(lut->GetAnnotatedValueIndex(5.0))) != "5 scar" ||
+      !std::equal(before, before + 3, after)) {
+    std::cerr << "Labels did not keep their order, their names or their values' colors\n";
+    return false;
+  }
+  // An ascending list stays ascending when a value joins it.
+  mesh->GetCellData()->GetArray("zones")->SetComponent(0, 0, 15.0);
+  renderer.setLabels(zones, {{10.0, {}}, {20.0, {}}});
+  if (values(zones) != std::vector<double>{10.0, 15.0, 20.0}) {
+    std::cerr << "An ascending label list did not stay ascending\n";
+    return false;
+  }
+  // A field added after setup takes a tile like the others.
+  vtkNew<vtkIntArray> painted;
+  painted->SetName("label");
+  painted->SetNumberOfTuples(mesh->GetNumberOfCells());
+  painted->FillComponent(0, 0.0);
+  mesh->GetCellData()->AddArray(painted);
+  const size_t label = renderer.addField({"label", FieldAssociation::Cell}, {{0.0, {}}, {1.0, {}}});
+  renderer.showFields(0, {zones, label});
+  if (renderer.panes().front().shown != std::vector<size_t>{zones, label} ||
+      shownTiles(renderer) != std::vector<size_t>{0, 1} ||
+      !renderer.fields()[label].analysis.categorical ||
+      values(label) != std::vector<double>{0.0, 1.0}) {
+    std::cerr << "A field added after setup is not shown beside the others\n";
+    return false;
+  }
+  return true;
+}
+
+// A file keeps label names, order and labels its mesh lacks in a text array of its field
+// data.
+bool checkStoredLabels(MeshRenderer& renderer) {
+  const auto names = [](vtkDataSet* mesh, const std::string& field) {
+    std::vector<std::string> entries;
+    auto* stored =
+        vtkStringArray::SafeDownCast(mesh->GetFieldData()->GetAbstractArray(field.c_str()));
+    for (vtkIdType i = 0; stored && i < stored->GetNumberOfValues(); ++i) {
+      entries.push_back(stored->GetValue(i));
+    }
+    return entries;
+  };
+  const auto mesh = categoricalCells("zones", 3); // 0, 10 and 20
+  ScalarAnalysis analysis = analyzeScalar({mesh}, "zones", FieldAssociation::Cell);
+  const ScalarField zones{"zones", FieldAssociation::Cell};
+  storeLabels(mesh, zones, analysis);
+  if (mesh->GetFieldData()->GetAbstractArray("zones.labels")) {
+    std::cerr << "Labels that say no more than the values were stored\n";
+    return false;
+  }
+  analysis = analyzeScalar(
+      {mesh}, "zones", FieldAssociation::Cell, {{20.0, "roof"}, {0.5, {}}, {0.0, "LA = body"}});
+  storeLabels(mesh, zones, analysis);
+  if (names(mesh, "zones.labels") !=
+      std::vector<std::string>{"20=roof", "0.5", "0=LA = body", "10"}) {
+    std::cerr << "Labels were not stored in their order with their names\n";
+    return false;
+  }
+  // What is no label is skipped: no number, or a value given twice.
+  auto* stored =
+      vtkStringArray::SafeDownCast(mesh->GetFieldData()->GetAbstractArray("zones.labels"));
+  stored->InsertNextValue("scar");
+  stored->InsertNextValue("20=again");
+  renderer.setup({mesh}, {{"a", {0}}}, {{0.0, 0.5, 1.0}});
+  const std::vector<Label>& read =
+      renderer.fields()[renderer.findField({"zones", FieldAssociation::Cell}).value()]
+          .analysis.labels;
+  if (read.size() != 4 || read[0].value != 20.0 || read[0].name != "roof" || read[1].value != 0.5 ||
+      read[2].name != "LA = body" || read[3].value != 10.0) {
+    std::cerr << "A field did not open with the labels its file keeps\n";
+    return false;
+  }
+  // A suffix in a field name does not make its dictionary belong to another field.
+  const auto dotted = categoricalCells("zone", 2);
+  vtkNew<vtkIntArray> extra;
+  extra->SetName("zone.cell");
+  extra->InsertNextValue(0);
+  extra->InsertNextValue(1);
+  dotted->GetCellData()->AddArray(extra);
+  const ScalarField zone{"zone", FieldAssociation::Cell};
+  const ScalarField separate{"zone.cell", FieldAssociation::Cell};
+  const auto saveName = [&](const ScalarField& target, const std::string& name) {
+    storeLabels(
+        dotted, target, analyzeScalar({dotted}, target.name, target.association, {{0, name}}));
+  };
+  saveName(zone, "east");
+  saveName(separate, "west");
+  saveName(zone, "north");
+  if (names(dotted, "zone.labels") != std::vector<std::string>{"0=north", "10"} ||
+      names(dotted, "zone.cell.labels") != std::vector<std::string>{"0=west", "1"}) {
+    std::cerr << "Dotted field names shared label metadata\n";
+    return false;
+  }
+
+  replaceScalar(dotted, separate, "zone");
+  if (names(dotted, "zone.labels") != std::vector<std::string>{"0=west", "1"} ||
+      dotted->GetFieldData()->HasArray("zone.cell.labels") ||
+      dotted->GetCellData()->GetScalars()->GetTuple1(1) != 1) {
+    std::cerr << "A replacement scalar did not carry its labels\n";
+    return false;
+  }
+
+  // The cell scope of zone cannot borrow the dictionary of a field called zone.cell,
+  // even if unrelated metadata occupies the first alternative.
+  const auto shared = categoricalCells("zone", 2);
+  vtkNew<vtkIntArray> dottedIds;
+  dottedIds->SetName("zone.cell");
+  dottedIds->InsertNextValue(0);
+  dottedIds->InsertNextValue(1);
+  shared->GetCellData()->AddArray(dottedIds);
+  vtkNew<vtkIntArray> points;
+  points->SetName("zone");
+  points->InsertNextValue(1);
+  points->InsertNextValue(2);
+  shared->GetPointData()->AddArray(points);
+  vtkNew<vtkIntArray> unrelated;
+  unrelated->SetName("zone.cell.labels.1");
+  unrelated->InsertNextValue(42);
+  shared->GetFieldData()->AddArray(unrelated);
+  vtkNew<vtkStringArray> note;
+  note->SetName("zone.point.labels");
+  note->InsertNextValue("A note, not a label");
+  shared->GetFieldData()->AddArray(note);
+  const ScalarField pointZone{"zone", FieldAssociation::Point};
+  for (const auto& field : {zone, separate, pointZone}) {
+    const auto name = field.association == FieldAssociation::Point ? "point" : field.name;
+    storeLabels(shared, field, analyzeScalar({shared}, field.name, field.association, {{0, name}}));
+  }
+  const auto named = [&shared](const ScalarField& field, const std::string& name) {
+    const auto labels = storedLabels(shared, field);
+    return !labels.empty() && labels.front().name == name;
+  };
+  if (!named(zone, "zone") || !named(pointZone, "point") || !named(separate, "zone.cell") ||
+      shared->GetFieldData()->GetArray("zone.cell.labels.1") != unrelated.GetPointer() ||
+      shared->GetFieldData()->GetAbstractArray("zone.point.labels") != note.GetPointer()) {
+    std::cerr << "Shared and dotted field names overwrote unrelated metadata\n";
+    return false;
+  }
+  replaceScalar(shared, separate, "zone");
+  if (!named(zone, "zone.cell") || !named(pointZone, "point")) {
+    std::cerr << "Replacing a dotted scalar lost a scoped dictionary\n";
+    return false;
+  }
+
+  // Unlike an ordinary scalar, an explicitly labelled field stays categorical outside
+  // the automatic detection range, even with no names or unused values left.
+  for (const int count : {1, 21}) {
+    const auto painted = categoricalCells("label", count);
+    std::vector<Label> labels;
+    for (int i = 0; i < count; ++i) {
+      labels.push_back({10.0 * i, {}});
+    }
+    const auto annotated = analyzeScalar({painted}, "label", FieldAssociation::Cell, labels);
+    storeLabels(painted, {"label", FieldAssociation::Cell}, annotated);
+    renderer.setup({painted}, {{"painted", {0}}}, {{0.0, 0.5, 1.0}});
+    const auto& reopened = renderer.fields().front().analysis;
+    if (!annotated.categorical || !reopened.categorical ||
+        reopened.labels.size() != labels.size()) {
+      std::cerr << "A painted field lost its labels on save or reopen\n";
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1136,6 +1310,45 @@ bool categoryColored(vtkLookupTable* lut, double value, const std::array<double,
          sameColor(lut, lut->GetAnnotatedValueIndex(value), rgb);
 }
 
+bool checkCommonCategoryColors(MeshRenderer& renderer) {
+  const auto first = categoricalCells("first", 2);
+  const auto second = categoricalCells("second", 2);
+  auto* a = first->GetCellData()->GetArray("first");
+  auto* b = second->GetCellData()->GetArray("second");
+  a->SetTuple1(0, 0.25);
+  a->SetTuple1(1, 0.75);
+  b->SetTuple1(0, 0.75);
+  b->SetTuple1(1, 1.25);
+  vtkNew<vtkLookupTable> table;
+  table->SetNumberOfTableValues(2);
+  table->SetTableValue(0, 0.0, 0.0, 0.0);
+  table->SetTableValue(1, 1.0, 1.0, 1.0);
+  b->SetLookupTable(table);
+
+  renderer.setup({first, second}, {{"a", {0}}, {"b", {1}}}, {}, {}, true);
+  const auto& colors = categoryPalettes().front().colors;
+  if (!categoryColored(lutOf(renderer, 0), 0.75, colors[1]) ||
+      !categoryColored(lutOf(renderer, 1), 0.75, colors[1])) {
+    std::cerr << "The common palette did not override file colors and field-local ranks\n";
+    return false;
+  }
+
+  // Adding a label changes ranks in both panes but only the first field owns it.
+  renderer.setLabels(0, {{0.5, "scar"}});
+  const auto& other = renderer.fields()[1].analysis;
+  const Tile& tile = renderer.tiles()[renderer.panes()[1].firstTile];
+  if (!categoryColored(lutOf(renderer, 0), 0.75, colors[2]) ||
+      !categoryColored(lutOf(renderer, 1), 0.75, colors[2]) || other.labels.size() != 2 ||
+      other.uniqueValues() != std::set<double>{0.75, 1.25} ||
+      lutOf(renderer, 1)->GetAnnotatedValueIndex(0.5) >= 0 ||
+      renderer.context.actors[tile.firstActor]->GetMapper()->GetLookupTable() !=
+          lutOf(renderer, 1)) {
+    std::cerr << "A shared color edit lost the common ranks or changed another field's labels\n";
+    return false;
+  }
+  return true;
+}
+
 bool checkCategoryNaNs(MeshRenderer& renderer) {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const auto mesh = categoricalCells("nan_zones", 6);
@@ -1145,7 +1358,7 @@ bool checkCategoryNaNs(MeshRenderer& renderer) {
     field->SetComponent(static_cast<vtkIdType>(i), 0, values[i]);
   }
   mesh->GetPointData()->AddArray(field);
-  renderer.setup({mesh}, {{"cells", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
+  renderer.setup({mesh}, {{"cells", {0}}}, {{0.0, 0.5, 1.0}});
   const std::array<double, 3> magenta = {1.0, 0.0, 1.0};
   const CategoryPalette& defaults = categoryPalettes().front();
   for (const int count : {0, 1, 2, 20, 21}) {
@@ -1154,7 +1367,7 @@ bool checkCategoryNaNs(MeshRenderer& renderer) {
     const auto analysis = analyzeScalar({candidate}, "limits", FieldAssociation::Cell);
     if (analysis.categorical != (count >= 1 && count <= 20) ||
         (analysis.categorical &&
-         (!analysis.hasNaN || analysis.uniqueValues.size() != static_cast<size_t>(count)))) {
+         (!analysis.hasNaN() || analysis.usage.size() != static_cast<size_t>(count)))) {
       std::cerr << "NaN changed the finite category limit\n";
       return false;
     }
@@ -1162,8 +1375,8 @@ bool checkCategoryNaNs(MeshRenderer& renderer) {
   for (const auto association : {FieldAssociation::Point, FieldAssociation::Cell}) {
     const size_t zones = show(renderer, {"nan_zones", association});
     const ScalarAnalysis& analysis = renderer.fields()[zones].analysis;
-    if (!analysis.categorical || !analysis.hasNaN ||
-        analysis.uniqueValues != std::set<double>{0.0, 1.0} ||
+    if (!analysis.categorical || !analysis.hasNaN() ||
+        analysis.uniqueValues() != std::set<double>{0.0, 1.0} ||
         lutOf(renderer, zones)->GetNumberOfAnnotatedValues() != 2) {
       std::cerr << "NaN entered the finite category values\n";
       return false;
@@ -1184,7 +1397,7 @@ bool checkCategoryNaNs(MeshRenderer& renderer) {
       std::cerr << "NaN entered the custom category map\n";
       return false;
     }
-    renderer.showField(0, -1);
+    renderer.showFields(0, {});
     show(renderer, {"nan_zones", association});
     double rgb[3];
     lutOf(renderer, zones)->GetColor(nan, rgb);
@@ -1225,7 +1438,7 @@ bool checkCategoryPalettes(MeshRenderer& renderer) {
   }
   tissue->SetLookupTable(table);
   mesh->GetCellData()->AddArray(tissue);
-  renderer.setup({mesh}, {{"cells", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Single);
+  renderer.setup({mesh}, {{"cells", {0}}}, {{0.0, 0.5, 1.0}});
   const std::array<double, 3> fileColor = {0.8, 0.1, 0.5};
   const CategoryPalette& defaults = categoryPalettes().front();
   const CategoryPalette& okabeIto = *findCategoryPalette("okabe-ito");
@@ -1277,16 +1490,17 @@ bool checkCategoryPalettes(MeshRenderer& renderer) {
 
   // A scene set up again still finds the file's colors, and analyzing a field again
   // keeps the palette picked for it.
-  renderer.setup({mesh}, {{"cells", {0}}}, {{0.0, 0.5, 1.0}}, PaneMode::Split);
+  renderer.setup({mesh}, {{"cells", {0}}}, {{0.0, 0.5, 1.0}});
+  showEveryField(renderer);
   const size_t again = renderer.findField({"tissue", FieldAssociation::Cell}).value();
   if (!categoryColored(lutOf(renderer, again), 1.0, fileColor) ||
       !renderer.setCategoryPalette(again, "okabe-ito")) {
-    std::cerr << "A split pane does not draw the file's colors\n";
+    std::cerr << "A scene set up again does not draw the file's colors\n";
     return false;
   }
   tissue->SetValue(3, 1);
   renderer.reanalyzeField(again);
-  if (renderer.fields()[again].analysis.uniqueValues.size() != 3 ||
+  if (renderer.fields()[again].analysis.usage.size() != 3 ||
       !categoryColored(lutOf(renderer, again), 1.0, okabeIto.colors[1])) {
     std::cerr << "Analyzing a field again lost its palette\n";
     return false;
@@ -1348,7 +1562,7 @@ int main() {
   const std::vector<std::array<double, 3>> colors{{0.0, 0.5, 1.0}};
   const std::vector<MeshGroup> groups{{"one", {0}}, {"two", {0}}, {"three", {0}}};
   window->SetSize(2000, 1200);
-  renderer.setup(meshes, groups, colors, PaneMode::Single);
+  renderer.setup(meshes, groups, colors);
   if (!checkGrid(renderer, 3, 3, 1)) {
     return 1;
   }
@@ -1381,9 +1595,10 @@ int main() {
     return 1;
   }
 
-  // One file's fields split into a tile each.
+  // One file's fields, a tile each.
   window->SetSize(2000, 1200);
-  renderer.setup(meshes, {groups.front()}, colors, PaneMode::Split);
+  renderer.setup(meshes, {groups.front()}, colors);
+  showEveryField(renderer);
   if (!checkGrid(renderer, 3, 3, 1)) {
     return 1;
   }
@@ -1393,26 +1608,28 @@ int main() {
     return 1;
   }
 
-  // Three files stacked, each split into its own 2 x 2 grid of three fields.
-  renderer.setup(meshes, groups, colors, PaneMode::Split);
+  // Three files stacked, each showing its three fields in its own 2 x 2 grid.
+  renderer.setup(meshes, groups, colors);
+  showEveryField(renderer);
   window->SetSize(600, 1600);
   renderer.refitCameraIfUntouched();
   const double* corner = renderer.tiles().front().viewport;
   if (shownTiles(renderer).size() != 9 || corner[0] != 0.0 || corner[2] != 0.5 ||
       corner[3] != 1.0 || std::abs(corner[1] - 5.0 / 6.0) > 1e-12) {
-    std::cerr << "Split panes did not each lay out their own tiles\n";
+    std::cerr << "The panes did not each lay out their own tiles\n";
     return 1;
   }
-  renderer.setup(meshes, {groups.front()}, colors, PaneMode::Single);
+  renderer.setup(meshes, {groups.front()}, colors);
   if (!checkGrid(renderer, 1, 1, 1)) {
     return 1;
   }
   return checkColormaps(renderer) && checkSurfaceLook(renderer, interactor) && checkHistogram() &&
                  checkNonFiniteValues() && checkProbe(renderer) && checkGlass(renderer) &&
-                 checkPaneFields(renderer) && checkCategoryNaNs(renderer) &&
-                 checkCategoryPalettes(renderer) && checkDegeneratePick() && checkPin(renderer) &&
-                 checkTrace() && checkSplitPages(renderer) && checkReferences(renderer) &&
-                 checkRegionBorders()
+                 checkPaneFields(renderer) && checkCommonCategoryColors(renderer) &&
+                 checkCategoryNaNs(renderer) && checkCategoryPalettes(renderer) &&
+                 checkDegeneratePick() && checkPin(renderer) && checkTrace() &&
+                 checkShownFields(renderer) && checkOutline(renderer) && checkRegionBorders() &&
+                 checkLabels(renderer) && checkStoredLabels(renderer)
              ? 0
              : 1;
 }

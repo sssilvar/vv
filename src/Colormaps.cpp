@@ -339,6 +339,11 @@ std::array<double, 3> categoryColor(const CategoryColoring& coloring,
     return paletteColor(palette,
                         static_cast<size_t>(std::fmod(std::fmod(value, cycle) + cycle, cycle)));
   }
+  if (coloring.commonValues) {
+    const auto& values = *coloring.commonValues;
+    rank =
+        static_cast<size_t>(std::lower_bound(values.begin(), values.end(), value) - values.begin());
+  }
   return paletteColor(palette, rank);
 }
 

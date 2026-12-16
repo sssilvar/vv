@@ -59,7 +59,7 @@ To distribute a proprietary reader, package a compiled executable and its runtim
 }
 ```
 
-vv tries its built-in parsers first. If none recognizes a named file, vv matches its suffix against installed readers, ignoring case. Readers receive the original path and can locate sidecar files beside it. They do not appear in the transform menu. If multiple readers match, choose one explicitly with `vv extension run vendor-reader input.vendor converted.vtk`. Reader imports use Save As for annotations.
+vv tries its built-in parsers first. If none recognizes a named file, vv matches its suffix against installed readers, ignoring case. Readers receive the original path and can locate sidecar files beside it. They do not appear in the transform menu. If multiple readers match, choose one explicitly with `vv extension run vendor-reader input.vendor converted.vtk`. Reader imports use Save As for labels.
 
 ## Write an extension
 

@@ -8,11 +8,17 @@
 - The normals example colors faces by the signed Z component of their normals without smoothing the surface. Press **V** to inspect the full vectors.
 - When an extension produces a scalar that already exists, choose whether to keep both or replace it.
 - Start Claude Code, Codex or Pi in your project with `vv extension build`. Test an extension directly from its directory before committing it.
+- Choose fields to compare with **F**. Check up to 16 fields, show matching fields from a search or rearrange tiles by dragging their legends. **T** and `--explode` open the paged grid.
+- Use **Add label** in the legend to enter a value and an optional name. Rename, renumber, merge and reorder labels there. Saving preserves names, order and unused labels.
 
 ### Changed
 
 - Updates verify the release package against GitHub's SHA-256 digest. On Windows, `vv update` replaces the portable launcher in place.
 - Menus, confirmation dialogs and extension management use vv’s own controls. Search colormaps, enter hex colors and cancel running extensions in the viewer.
+- **Compare** opens the field list with the annotated field pinned. Paint from any comparison tile. Undo covers both strokes and label edits.
+- The legend replaces the second set of label swatches on the annotation bar. Selecting or adding a label leaves the camera controls available by default. Press **B** to open annotation in **Rotate**.
+- Number keys select the matching label values from 1 through 9 even after reordering. The legend shows shortcuts for other values.
+- Holding **A** or **J** paints the selected value with either mouse button. A stroke keeps its starting value if you release the key during a drag.
 
 ### Fixed
 

@@ -10,7 +10,6 @@
 
 class QButtonGroup;
 class QLabel;
-class QMenu;
 class QMouseEvent;
 class QPointF;
 class QScrollArea;
@@ -94,9 +93,6 @@ QSize fittedPanelSize(const QSize& size, int maxHeight, const QScrollArea* scrol
 // show an accent outline when checked, segmented controls and a thin vertical
 // scroll bar.
 QString panelStyleSheet(const QString& name);
-
-// A popup menu over the view: the overlay surface with rounded corners.
-void styleMenu(QMenu* menu);
 
 // A pill for a short count or position such as "1 / 12": 11 px secondary text with
 // tabular digits on a subtle fill.

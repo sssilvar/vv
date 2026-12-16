@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -45,11 +46,13 @@ struct CategoryColoring {
   const CategoryPalette* customBase = &categoryPalettes().front();
   CategoryColors customColors; // kept when a palette is picked, so Custom can come back
   std::array<double, 3> nanColor = kCategoryNanColor; // independent of the finite palette
+  // With --common-cat-lut, all fields rank fractional values in this sorted union.
+  std::shared_ptr<const std::vector<double>> commonValues;
 };
 
-// The color of the category with this value, the rank-th lowest of its field: a whole
-// value's own palette entry (value modulo the palette's 5-round cycle), else the
-// rank-th. Default takes fileColors' color for it where the file gives one.
+// Whole values pick their own palette entry modulo its 5-round cycle. Other values
+// use their rank in commonValues or the supplied field rank. Default uses a file's
+// own color where available.
 std::array<double, 3> categoryColor(const CategoryColoring& coloring,
                                     const CategoryColors& fileColors,
                                     double value,
