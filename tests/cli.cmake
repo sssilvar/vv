@@ -22,6 +22,14 @@ foreach(option IN ITEMS --help --version)
   endif()
 endforeach()
 
+foreach(option IN ITEMS -s --split -e --explode -a --annotate -C --common-cat-lut)
+  execute_process(COMMAND "${VV}" "${option}" "${CMAKE_CURRENT_BINARY_DIR}/missing-mesh.vtk"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 3)
+  if(NOT result STREQUAL "1" OR NOT error MATCHES "File does not exist")
+    message(FATAL_ERROR "${option} did not reach file validation: ${result}: ${error}")
+  endif()
+endforeach()
+
 foreach(option IN ITEMS --unknown-option --range)
   execute_process(COMMAND "${VV}" "${option}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 3)

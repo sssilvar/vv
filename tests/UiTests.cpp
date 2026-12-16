@@ -1,10 +1,8 @@
-#include "AnnotationBar.h"
+#include "BrushBar.h"
 #include "ColorBarWidget.h"
 #include "ColorPanel.h"
 #include "Colormaps.h"
 #include "CommandPalette.h"
-#include "FacetPages.h"
-#include "FieldChip.h"
 #include "LayersPanel.h"
 #include "LucideIcon.h"
 #include "Menu.h"
@@ -19,6 +17,7 @@
 #include "QuestionTesting.h"
 #include "ScalarPager.h"
 #include "StylePanel.h"
+#include "TileGrid.h"
 #include "ToolRail.h"
 
 #include <QAbstractButton>
@@ -33,7 +32,6 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QRectF>
@@ -252,11 +250,11 @@ private slots:
     QVERIFY(eye.contains(QPointF(6, 12)));
     QVERIFY(!eye.contains(QPointF(12, 12)));
 
-    const auto rotation = lucidePath(Lucide::Rotate3d);
-    QCOMPARE(rotation.toSubpathPolygons().size(), 3);
-    const QRectF bounds = rotation.boundingRect();
+    // Arcs of a circle and of an ellipse, the long and the short way round.
+    const QRectF bounds = lucidePath(Lucide::Palette).boundingRect();
     QVERIFY(std::abs(bounds.left() - 2) < 0.01);
     QVERIFY(std::abs(bounds.top() - 2) < 0.01);
+    QVERIFY(std::abs(bounds.right() - 22) < 0.01);
     QVERIFY(std::abs(bounds.bottom() - 22) < 0.01);
 
     QVERIFY(lucidePath(Lucide::Play).contains(QPointF(12, 12)));
@@ -264,7 +262,7 @@ private slots:
   }
 
   void lucideIconsFitTheirBox() {
-    for (int id = 0; id <= static_cast<int>(Lucide::LayoutPanelLeft); ++id) {
+    for (int id = 0; id <= static_cast<int>(Lucide::Repeat); ++id) {
       const QPainterPath path = lucidePath(static_cast<Lucide>(id));
       QVERIFY(!path.isEmpty());
       QVERIFY(QRectF(0, 0, 24, 24).contains(path.boundingRect()));
@@ -554,9 +552,9 @@ private slots:
   // inside a quarter of the panel and below its middle.
   void compactLegendsFitTheirBounds() {
     const auto categories = [](int count) {
-      std::vector<std::pair<QString, QColor>> entries;
+      std::vector<LegendEntry> entries;
       for (int i = 0; i < count; ++i) {
-        entries.emplace_back(QStringLiteral("region %1").arg(i), QColor::fromHsv(i * 17, 200, 220));
+        entries.push_back({QStringLiteral("region %1").arg(i), QColor::fromHsv(i * 17, 200, 220)});
       }
       return entries;
     };
@@ -673,9 +671,9 @@ private slots:
     ColorBarWidget legend;
     legend.setTitle(QStringLiteral("regions"));
     legend.setSubtitle(QStringLiteral("9 categories"));
-    std::vector<std::pair<QString, QColor>> entries;
+    std::vector<LegendEntry> entries;
     for (int i = 1; i <= 9; ++i) {
-      entries.emplace_back(QString::number(i), QColor::fromHsv(i * 35, 220, 230));
+      entries.push_back({QString::number(i), QColor::fromHsv(i * 35, 220, 230)});
     }
     legend.setCategorical(entries);
     for (const QSize panel : {QSize(560, 400), QSize(620, 500), QSize(1200, 800)}) {
@@ -859,11 +857,10 @@ private slots:
   void colorPanelEmitsPaletteAndRecolor() {
     ColorPanel panel;
     panel.setField(QStringLiteral("regions"));
-    const std::vector<std::pair<QString, QColor>> entries = {
-        {QStringLiteral("1"), Qt::red},
-        {QStringLiteral("2"), Qt::green},
-        {QStringLiteral("3"), Qt::blue},
-        {QStringLiteral("NaN / No value"), Qt::gray}};
+    const std::vector<LegendEntry> entries = {{QStringLiteral("1"), Qt::red},
+                                              {QStringLiteral("2"), Qt::green},
+                                              {QStringLiteral("3"), Qt::blue},
+                                              {QStringLiteral("NaN / No value"), Qt::gray}};
     std::vector<PaletteOption> palettes = {
         {QStringLiteral("default"), QStringLiteral("Default"), QString(), {Qt::red, Qt::green}},
         {QStringLiteral("okabe-ito"), QStringLiteral("Okabe-Ito"), QString(), {Qt::yellow}}};
@@ -1486,55 +1483,6 @@ private slots:
         !cornerOutshinesEdge(image, button->geometry().translated(rail->pos()), kRailButtonRadius));
   }
 
-  void menuHighlightsStayInsetAndDistinguishChoicesFromToggles() {
-    for (const double scale : {1.0, 1.6}) {
-      QMenu menu;
-      overlay::styleMenu(&menu);
-      QFont font = menu.font();
-      font.setPointSizeF(font.pointSizeF() * scale);
-      menu.setFont(font);
-      QActionGroup choices(&menu);
-      QAction* choice = menu.addAction(QStringLiteral("Magma"));
-      choice->setCheckable(true);
-      choices.addAction(choice);
-      choice->setChecked(true);
-      QAction* separator = menu.addSeparator();
-      QAction* disabled = menu.addAction(QStringLiteral("Unavailable"));
-      disabled->setEnabled(false);
-      QAction* toggle = menu.addAction(QStringLiteral("Reverse"));
-      toggle->setCheckable(true);
-      toggle->setChecked(true);
-      menu.popup(QPoint(40, 40));
-      QVERIFY(QTest::qWaitForWindowExposed(&menu));
-
-      const QRect choiceRect = menu.actionGeometry(choice);
-      const QRect toggleRect = menu.actionGeometry(toggle);
-      QVERIFY(choiceRect.left() >= 4);
-      QVERIFY(menu.width() - choiceRect.right() >= 4);
-      QVERIFY(choiceRect.height() >= menu.fontMetrics().height() + 12);
-      QVERIFY(menu.actionGeometry(separator).height() >= 9);
-      const auto background = [](const QImage& image, const QRect& row) {
-        const qreal dpr = image.devicePixelRatio();
-        return image.pixelColor(qRound((row.right() - 8) * dpr), qRound(row.center().y() * dpr));
-      };
-      QImage image = menu.grab().toImage();
-      QVERIFY(background(image, choiceRect) != overlay::kPopupSurface);
-      QCOMPARE(background(image, toggleRect), overlay::kPopupSurface);
-
-      QTest::keyClick(&menu, Qt::Key_Down);
-      QCOMPARE(menu.activeAction(), choice);
-      QTest::keyClick(&menu, Qt::Key_Down);
-      QCOMPARE(menu.activeAction(), toggle);
-      image = menu.grab().toImage();
-      QVERIFY(background(image, toggleRect) != overlay::kPopupSurface);
-      QCOMPARE(background(image, menu.actionGeometry(disabled)), overlay::kPopupSurface);
-      QTest::keyClick(&menu, Qt::Key_Escape);
-
-      QVERIFY(!menu.isVisible());
-      QVERIFY(toggle->isChecked());
-    }
-  }
-
   void outsidePressSkipsOverlays() {
     QWidget view;
     view.resize(400, 300);
@@ -1611,57 +1559,46 @@ private slots:
     QVERIFY(title->mapTo(&pager, QPoint(title->width(), 0)).x() < shown.left());
   }
 
-  void splitPagesKeepTilesUsable() {
-    const auto pageSize = [](size_t fields, int width, int height) {
-      return static_cast<int>(facetPageSize(fields, width, height));
+  void tileGridGivesTilesTheMostRoom() {
+    const auto cols = [](size_t count, int width, int height) {
+      return static_cast<int>(adaptiveGridCols(count, width, height));
     };
-    // As many fields as keep tiles at least 280 x 220, at most 9, evened out.
-    QCOMPARE(pageSize(13, 1300, 851), 7);
-    QCOMPARE(pageSize(13, 1000, 538), 5);
-    QCOMPARE(pageSize(13, 2560, 1326), 7);
-    QCOMPARE(pageSize(30, 2560, 1326), 8);
-    QCOMPARE(pageSize(4, 1300, 851), 4);
-    QCOMPARE(pageSize(13, 400, 300), 1);
-    QCOMPARE(pageSize(1, 100, 100), 1);
-    QCOMPARE(pageSize(0, 1300, 851), 0);
-
-    for (int width = 300; width <= 2600; width += 230) {
-      for (int height = 240; height <= 1600; height += 170) {
-        const size_t size = facetPageSize(13, width, height);
-        QVERIFY(size >= 1 && size <= kMaxFacetPage);
-        if (size > 1) {
-          const size_t cols = adaptiveGridCols(size, width, height);
-          const size_t rows = (size + cols - 1) / cols;
-          QVERIFY(width / static_cast<int>(cols) >= kMinFacetPanelWidth);
-          QVERIFY(height / static_cast<int>(rows) >= kMinFacetPanelHeight);
-        }
-      }
-    }
+    QCOMPARE(cols(1, 1300, 851), 1);
+    QCOMPARE(cols(2, 1300, 851), 2);
+    QCOMPARE(cols(2, 600, 900), 1);
+    QCOMPARE(cols(3, 1000, 1000), 2);
+    // Two rows of two rather than a row of three over one.
+    QCOMPARE(cols(4, 1300, 851), 2);
+    QCOMPARE(cols(12, 1300, 851), 4);
   }
 
-  void splitPagerNamesPages() {
-    QCOMPARE(facetPageLabel(0, 6, 12), QStringLiteral("Fields 1–6 of 12"));
-    QCOMPARE(facetPageLabel(7, 6, 13), QStringLiteral("Fields 8–13 of 13"));
-    QCOMPARE(facetPageLabel(12, 1, 13), QStringLiteral("Field 13 of 13"));
-
+  // Several fields shown at once have no position and nothing to step to.
+  void pagerShowsSeveralFieldsWithoutSteps() {
     ScalarPager pager(PagerPlacement::Capsule, SpaceAction::NextField);
-    pager.setStepNames(QStringLiteral("Previous page"), QStringLiteral("Next page"));
-    QAbstractButton* next = buttonNamed(pager, QStringLiteral("Next page"));
-    QVERIFY(next);
-    QCOMPARE(next->toolTip(), QStringLiteral("Next page (Space)"));
-    QVERIFY(buttonNamed(pager, QStringLiteral("Previous page")));
-    QVERIFY(!buttonNamed(pager, QStringLiteral("Next field")));
+    QAbstractButton* next = buttonNamed(pager, QStringLiteral("Next field"));
+    QAbstractButton* previous = buttonNamed(pager, QStringLiteral("Previous field"));
+    QVERIFY(next && previous);
+    QCOMPARE(next->toolTip(), QStringLiteral("Next field (Space)"));
+    const auto* badge = pager.findChild<QLabel*>(QStringLiteral("scalarPagerPosition"));
+    QVERIFY(badge);
 
-    // The toggle asks for the other view and shows what the owner sets back.
-    QAbstractButton* split = buttonNamed(pager, QStringLiteral("Split view"));
-    QVERIFY(split);
-    QSignalSpy requested(&pager, &ScalarPager::splitRequested);
-    split->click();
-    QCOMPARE(requested.count(), 1);
-    QCOMPARE(requested.front().front().toBool(), true);
-    pager.setSplit(false);
-    QVERIFY(!split->isChecked());
-    QCOMPARE(requested.count(), 1);
+    pager.setPage(QStringLiteral("lat"), QStringLiteral("Points · continuous"), 2, 13);
+    QVERIFY(next->isEnabled() && previous->isEnabled() && !badge->isHidden());
+    QCOMPARE(badge->text(), QStringLiteral("2 / 13"));
+    const QSize size = pager.sizeHint();
+
+    pager.setPage(
+        QStringLiteral("4 fields of 13"), QStringLiteral("lat, phase, vm, regions"), 0, 0);
+    QVERIFY(!next->isEnabled() && !previous->isEnabled() && badge->isHidden());
+    QCOMPARE(pager.findChild<QLabel*>(QStringLiteral("scalarPagerTitle"))->text(),
+             QStringLiteral("4 fields of 13"));
+    QSignalSpy stepped(&pager, &ScalarPager::stepRequested);
+    next->click();
+    QCOMPARE(stepped.count(), 0);
+
+    pager.setPage(QStringLiteral("lat"), QStringLiteral("Points · continuous"), 2, 13);
+    QVERIFY(next->isEnabled() && !badge->isHidden());
+    QCOMPARE(pager.sizeHint(), size);
   }
 
   void layersEyeHidesAndShows() {
@@ -1833,6 +1770,139 @@ private slots:
     QVERIFY(list.isHidden());
     // The list's Esc, not the window's.
     QCOMPARE(viewEscape.count(), 0);
+  }
+
+  // A row with a box flips it on Shift+Return or a click on the box, and the list stays
+  // open; a search that leaves several of them offers them all in a first row.
+  void fieldListBoxesToggleInPlace() {
+    QWidget view;
+    Menu list(&view);
+    view.resize(480, 600);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    const QStringList names{QStringLiteral("lat"),
+                            QStringLiteral("phase"),
+                            QStringLiteral("LAT_smoothed"),
+                            QStringLiteral("regions")};
+    std::vector<bool> shown{false, true, false, false};
+    std::vector<int> only;
+    std::vector<int> all;
+    std::vector<MenuItem> items;
+    SearchItem geometry;
+    geometry.text = QStringLiteral("Geometry");
+    items.push_back({geometry, [&only]() { only.push_back(0); }});
+    for (int index = 0; index < static_cast<int>(names.size()); ++index) {
+      SearchItem row;
+      row.text = names[index];
+      row.checked = shown[static_cast<size_t>(index)];
+      items.push_back({row,
+                       [&only, index]() { only.push_back(index + 1); },
+                       [&shown, index]() {
+                         const auto at = static_cast<size_t>(index);
+                         shown[at] = !shown[at];
+                         return static_cast<bool>(shown[at]);
+                       }});
+    }
+    list.open(QRect(view.mapToGlobal(QPoint(60, 540)), QSize(360, 48)),
+              MenuSide::Over,
+              std::move(items),
+              QStringLiteral("Search fields"));
+    list.offerMatches(
+        QStringLiteral("Show only these %1"), 2, [&all](std::vector<int> rows) { all = rows; });
+    auto* search = list.findChild<QLineEdit*>();
+    auto* rows = list.findChild<QListWidget*>();
+    QVERIFY(search && rows);
+    QCOMPARE(shownRows(list).first(), QStringLiteral("Geometry"));
+
+    // The list opens on phase, the checked field; up to lat.
+    QCOMPARE(rows->currentItem()->text(), QStringLiteral("phase"));
+    QTest::keyClick(search, Qt::Key_Up);
+    QTest::keyClick(search, Qt::Key_Return, Qt::ShiftModifier);
+    QVERIFY(shown[0]);
+    const QRect phase = rows->visualItemRect(rows->currentItem()).translated(0, 34);
+    QTest::mouseClick(rows->viewport(),
+                      Qt::LeftButton,
+                      Qt::NoModifier,
+                      QPoint(phase.left() + 16, phase.center().y()));
+    QVERIFY(!shown[1]);
+    QVERIFY(list.isVisible());
+    QVERIFY(only.empty());
+
+    // lat and LAT_smoothed: the best match is highlighted, the row for both is above it.
+    QTest::keyClicks(search, QStringLiteral("lat"));
+    QCOMPARE(shownRows(list),
+             QStringList({QStringLiteral("Show only these 2"),
+                          QStringLiteral("lat"),
+                          QStringLiteral("LAT_smoothed")}));
+    QCOMPARE(rows->currentItem()->text(), QStringLiteral("lat"));
+    // Three matches are more than the two offered at once.
+    search->setText(QStringLiteral("a"));
+    QCOMPARE(shownRows(list).first(), QStringLiteral("lat"));
+    search->setText(QStringLiteral("lat"));
+    QTest::keyClick(search, Qt::Key_Up);
+    QTest::keyClick(search, Qt::Key_Return);
+    QCOMPARE(all, std::vector<int>({1, 3}));
+    QVERIFY(list.isHidden());
+    QVERIFY(only.empty());
+  }
+
+  // Among several tiles a legend's name ends in a button that asks to take it off, and
+  // drags to another tile.
+  void legendAmongTilesMovesAndGoes() {
+    ColorBarWidget legend;
+    showLegend(legend);
+    auto* remove = legend.findChild<QToolButton*>(QStringLiteral("legendRemove"));
+    if (!remove)
+      QFAIL("Missing legend remove button");
+    QVERIFY(remove->isHidden());
+    legend.setArrangeable(true);
+    QVERIFY(remove->isVisible());
+    QVERIFY(legend.rect().contains(remove->geometry()));
+    QSignalSpy removed(&legend, &ColorBarWidget::removeRequested);
+    QSignalSpy dropped(&legend, &ColorBarWidget::droppedAt);
+    QTest::mouseClick(remove, Qt::LeftButton);
+    QCOMPARE(removed.count(), 1);
+
+    // A click on the name is no drag.
+    const QPoint name(20, 18);
+    const QPoint away = name + QPoint(60, 40);
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, name);
+    QCOMPARE(dropped.count(), 0);
+    drag(&legend, name, away);
+    QCOMPARE(dropped.count(), 1);
+    QCOMPARE(dropped.first().first().toPoint(), legend.mapToGlobal(away));
+
+    legend.setForm(LegendForm::Minimal);
+    QVERIFY(remove->isHidden());
+  }
+
+  // Before a row for the matches is offered, the list has no text to fill a count into.
+  void boxedListFormatsNoMissingLabel() {
+    static int warnings = 0;
+    warnings = 0;
+    QWidget view;
+    Menu list(&view);
+    view.resize(480, 600);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    std::vector<MenuItem> items;
+    for (const char* name : {"lat", "phase", "LAT_smoothed"}) {
+      SearchItem row;
+      row.text = QString::fromLatin1(name);
+      row.checked = false;
+      items.push_back({row, [] {}, [] { return true; }});
+    }
+    const QtMessageHandler before =
+        qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
+          warnings += message.contains(QStringLiteral("QString::arg")) ? 1 : 0;
+        });
+    list.open(QRect(view.mapToGlobal(QPoint(60, 540)), QSize(360, 48)),
+              MenuSide::Over,
+              std::move(items),
+              QStringLiteral("Search fields"));
+    QTest::keyClicks(list.findChild<QLineEdit*>(), QStringLiteral("la"));
+    qInstallMessageHandler(before);
+    QCOMPARE(warnings, 0);
   }
 
   // A press on the card's padding goes to no row: the view must not take the focus.
@@ -2325,110 +2395,228 @@ private slots:
     QVERIFY(qAbs(badgeRect.center().y() - detailRect.center().y()) <= 2);
   }
 
-  void annotationBarEmitsIntent() {
-    AnnotationBar bar;
+  void annotationBarFitsAfterResize() {
+    QWidget viewport;
+    QAction undo("Undo"), save("Save"), saveAs("Save as…");
+    BrushBar bar(&undo, &save, &saveAs, &viewport);
+    bar.setTarget("regions", true, false);
+    viewport.show();
+    bar.show();
+    for (int width : {1350, 1068, 625, 378, 1350}) {
+      bar.resize(bar.fitWidth(width));
+      QCoreApplication::processEvents();
+      QVERIFY(bar.width() <= width);
+      QVERIFY(bar.height() < 60 || width < 1350);
+      for (const QWidget* item : bar.findChildren<QWidget*>()) {
+        if (item->isVisibleTo(&bar)) {
+          const QRect bounds(item->mapTo(&bar, QPoint()), item->size());
+          QVERIFY2(bar.rect().contains(bounds), item->metaObject()->className());
+        }
+      }
+    }
+  }
+
+  void brushBarEmitsRings() {
+    QWidget viewport;
+    QAction undo, save, saveAs;
+    BrushBar bar(&undo, &save, &saveAs, &viewport);
+    bar.fitWidth(900);
+    viewport.show();
     bar.show();
     QVERIFY(QTest::qWaitForWindowExposed(&bar));
-    std::optional<AnnotationTool> tool;
-    connect(
-        &bar, &AnnotationBar::toolChosen, this, [&tool](AnnotationTool chosen) { tool = chosen; });
-    QSignalSpy label(&bar, &AnnotationBar::labelChosen);
-    QSignalSpy rings(&bar, &AnnotationBar::brushRingsChosen);
-    QSignalSpy undo(&bar, &AnnotationBar::undoRequested);
-    QSignalSpy leave(&bar, &AnnotationBar::leaveRequested);
-
-    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Erase")), Qt::LeftButton);
-    QVERIFY(tool == AnnotationTool::Erase);
-    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Paint")), Qt::LeftButton);
-    QVERIFY(tool == AnnotationTool::Paint);
-
-    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Label 3")), Qt::LeftButton);
-    QCOMPARE(label.count(), 1);
-    QCOMPARE(label.last().at(0).toInt(), 3);
-
+    QSignalSpy rings(&bar, &BrushBar::ringsChosen);
     auto* slider = bar.findChild<QSlider*>();
-    QVERIFY(slider);
+    auto* reading = bar.findChild<QLabel*>("rings");
+    QVERIFY(slider && reading);
+    bar.setRings(3);
     QTest::keyClick(slider, Qt::Key_Right);
     QCOMPARE(rings.count(), 1);
     QCOMPARE(rings.last().at(0).toInt(), 4);
+    QCOMPARE(reading->text(), QStringLiteral("4 rings"));
     // Showing a size, e.g. after + or -, is not a choice.
-    bar.setBrushRings(7);
+    bar.setRings(1);
     QCOMPARE(rings.count(), 1);
-
-    // Nothing to undo until a stroke is pushed.
-    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Undo")), Qt::LeftButton);
-    QCOMPARE(undo.count(), 0);
-    bar.setUndoAvailable(true);
-    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Undo")), Qt::LeftButton);
-    QCOMPARE(undo.count(), 1);
-
-    QTest::mouseClick(buttonNamed(bar, QStringLiteral("Leave annotate")), Qt::LeftButton);
-    QCOMPARE(leave.count(), 1);
+    QCOMPARE(reading->text(), QStringLiteral("1 ring"));
   }
 
-  // The menu offers as many maps as there are other fields to show, and no menu without one.
-  void annotationBarOffersCompareMaps() {
-    AnnotationBar bar;
-    QSignalSpy chosen(&bar, &AnnotationBar::compareMapsChosen);
-    auto* compare = qobject_cast<QToolButton*>(buttonNamed(bar, QStringLiteral("Compare")));
-    QVERIFY(compare);
-    QVERIFY(compare->menu());
-    QVERIFY(!compare->isEnabled());
+  // Labels 1 LPV, 2 LAA and 3, which the mesh lacks, in a legend that edits them.
+  static void showLabels(ColorBarWidget& legend) {
+    legend.setTitle(QStringLiteral("regions"));
+    legend.setCategorical({{QStringLiteral("1"), Qt::red, QStringLiteral("LPV")},
+                           {QStringLiteral("2"), Qt::green, QStringLiteral("LAA")},
+                           {QStringLiteral("3"), Qt::blue, QString(), false}});
+    // "bad" is refused, a text starting with 1 would merge, anything else is fine.
+    legend.setEditable([](int, const QString& text) {
+      if (text.startsWith(QStringLiteral("bad"))) {
+        return LabelCheck{LabelCheck::Invalid, QStringLiteral("Start with the value.")};
+      }
+      if (text.startsWith(QStringLiteral("1"))) {
+        return LabelCheck{LabelCheck::Merges, QStringLiteral("1 is LPV.")};
+      }
+      return LabelCheck{};
+    });
+    legend.resize(legend.sizeHint());
+    legend.window()->show();
+    QVERIFY(QTest::qWaitForWindowExposed(legend.window()));
+  }
 
-    bar.setCompareMaps(1, 2);
-    QVERIFY(compare->isEnabled() && compare->isChecked());
-    const QList<QAction*> counts = compare->menu()->actions();
-    QCOMPARE(counts.size(), AnnotationBar::kMaxCompareMaps + 1);
-    QVERIFY(counts[1]->isChecked());
-    QVERIFY(counts[2]->isEnabled() && !counts[3]->isEnabled());
-    QCOMPARE(chosen.count(), 0);
+  void legendLabelsSelectMoveAndOpenMenu() {
+    ColorBarWidget legend;
+    showLabels(legend);
+    QCOMPARE(legend.form(), LegendForm::Full);
+    const auto row = [&legend](int entry) {
+      const QRectF rect = legend.categoryLayout().entries[static_cast<size_t>(entry)];
+      return QPoint(static_cast<int>(rect.center().x()) + 20, static_cast<int>(rect.center().y()));
+    };
+    QSignalSpy chosen(&legend, &ColorBarWidget::labelChosen);
+    QSignalSpy moved(&legend, &ColorBarWidget::labelMoved);
+    QSignalSpy menu(&legend, &ColorBarWidget::labelMenuRequested);
 
-    counts[2]->trigger();
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, row(1));
     QCOMPARE(chosen.count(), 1);
-    QCOMPARE(chosen.last().at(0).toInt(), 2);
-    bar.setCompareMaps(0, 2);
-    QVERIFY(!compare->isChecked() && counts[0]->isChecked());
+    QCOMPARE(chosen.last().at(0).toInt(), 1);
+    // Only annotation forces a full list in a small comparison tile.
+    legend.setSelectedLabel(1, true);
+    legend.setArrangeable(true);
+    legend.fitPanel(QSize(200, 120), 8);
+    QCOMPARE(legend.form(), LegendForm::Full);
+    legend.setSelectedLabel(1, false);
+    legend.fitPanel(QSize(200, 120), 8);
+    QVERIFY(legend.form() != LegendForm::Full);
+    legend.setArrangeable(false);
+    legend.fitPanel(QSize(200, 120), 8);
+    legend.resize(legend.sizeHint());
+
+    // A drag puts a label in another's place without selecting it.
+    drag(&legend, row(0), row(2));
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(moved.count(), 1);
+    QCOMPARE(moved.last().at(0).toInt(), 0);
+    QCOMPARE(moved.last().at(1).toInt(), 2);
+
+    QContextMenuEvent context(QContextMenuEvent::Mouse, row(2), legend.mapToGlobal(row(2)));
+    QApplication::sendEvent(&legend, &context);
+    QCOMPARE(menu.count(), 1);
+    QCOMPARE(menu.last().at(0).toInt(), 2);
+    QCOMPARE(menu.last().at(1).toRect().top(),
+             legend.mapToGlobal(legend.categoryLayout().entries[2].toAlignedRect().topLeft()).y());
+
+    // Plain categories do none of it.
+    legend.setEditable(nullptr);
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, row(1));
+    QCOMPARE(chosen.count(), 1);
   }
 
-  // The chip keeps to the width it is given, eliding the name, and shows all of it in
-  // its tooltip.
-  void fieldChipElidesItsName() {
-    FieldChip chip;
-    const QString name = QStringLiteral("LAT_smoothed_with_a_very_long_suffix");
-    chip.setField(name, QStringLiteral("Points · continuous"));
-    const QSize full = chip.fitWidth(QWIDGETSIZE_MAX);
-    QCOMPARE(chip.text(), name);
-    const QSize narrow = chip.fitWidth(full.width() / 2);
-    QVERIFY(narrow.width() <= full.width() / 2);
-    QVERIFY(chip.text() != name);
-    QVERIFY(chip.toolTip().contains(name));
+  void annotationLegendKeepsSelectionAndAddVisible() {
+    ColorBarWidget legend;
+    showLabels(legend);
+    std::vector<LegendEntry> entries;
+    for (int i = 1; i <= 60; ++i)
+      entries.push_back({QString::number(i), Qt::red});
+    legend.setCategorical(entries);
+    legend.setArrangeable(true);
+    legend.setSelectedLabel(58, true);
+    legend.resize(legend.fitPanel(QSize(260, 185), 8));
+    const auto layout = legend.categoryLayout();
+    QVERIFY(layout.hidden > 0);
+    QVERIFY(!layout.entries[58].isEmpty() && !layout.more.isEmpty() && !layout.add.isEmpty());
+    QVERIFY(!layout.entries[58].intersects(layout.more));
+    QVERIFY(!layout.add.intersects(layout.more));
+    QSignalSpy chosen(&legend, &ColorBarWidget::labelChosen);
+    QTest::mouseClick(
+        &legend, Qt::LeftButton, Qt::NoModifier, legend.swatchRect(layout, 58).center().toPoint());
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(chosen.last().at(0).toInt(), 58);
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, layout.add.center().toPoint());
+    QVERIFY(legend.labelEditor_->isVisible());
   }
 
-  void annotationBarWrapsToFit() {
-    AnnotationBar bar;
-    const QSize wide = bar.fitWidth(QWIDGETSIZE_MAX);
-    const QSize narrow = bar.fitWidth(wide.width() / 2);
-    QVERIFY(narrow.width() <= wide.width() / 2);
-    QVERIFY(narrow.height() > wide.height());
-    QCOMPARE(bar.fitWidth(QWIDGETSIZE_MAX), wide);
+  void legendLabelFieldChecksWhatIsTyped() {
+    ColorBarWidget legend;
+    showLabels(legend);
+    auto* field = legend.findChild<QLineEdit*>(QStringLiteral("labelEditor"));
+    QVERIFY(field && field->isHidden());
+    std::vector<std::pair<int, QString>> typed;
+    connect(&legend, &ColorBarWidget::labelTyped, this, [&typed](int entry, const QString& text) {
+      typed.emplace_back(entry, text);
+    });
+
+    // Rename selects the name, Change value the value.
+    legend.editLabel(1, false);
+    QVERIFY(field->isVisible() && field->hasFocus());
+    QCOMPARE(field->text(), QStringLiteral("2 LAA"));
+    QCOMPARE(field->selectedText(), QStringLiteral("LAA"));
+    QTest::keyClicks(field, QStringLiteral("LW"));
+    QTest::keyClick(field, Qt::Key_Return);
+    QVERIFY(field->isHidden());
+    QCOMPARE(typed.size(), size_t(1));
+    QVERIFY(typed.back() == std::make_pair(1, QStringLiteral("2 LW")));
+
+    legend.editLabel(1, true);
+    QCOMPARE(field->selectedText(), QStringLiteral("2"));
+    // What cannot be a label keeps the field open and says why.
+    field->selectAll();
+    QTest::keyClicks(field, QStringLiteral("bad"));
+    QCOMPARE(legend.hint_, QStringLiteral("Start with the value."));
+    QTest::keyClick(field, Qt::Key_Return);
+    QVERIFY(field->isVisible());
+    QCOMPARE(typed.size(), size_t(1));
+    // A merge takes Return: leaving the field drops it.
+    field->selectAll();
+    QTest::keyClicks(field, QStringLiteral("1"));
+    QCOMPARE(legend.hint_, QStringLiteral("1 is LPV."));
+    legend.closeLabelEditor(true, false);
+    QVERIFY(field->isHidden());
+    QCOMPARE(typed.size(), size_t(1));
+    legend.editLabel(1, true);
+    field->selectAll();
+    QTest::keyClicks(field, QStringLiteral("1"));
+    QTest::keyClick(field, Qt::Key_Return);
+    QCOMPARE(typed.size(), size_t(2));
+    QVERIFY(typed.back() == std::make_pair(1, QStringLiteral("1")));
+
+    // Esc drops what was typed; a double click opens the field too.
+    const QRectF row = legend.categoryLayout().entries[0];
+    QTest::mouseDClick(
+        &legend,
+        Qt::LeftButton,
+        Qt::NoModifier,
+        QPoint(static_cast<int>(row.center().x()) + 20, static_cast<int>(row.center().y())));
+    QVERIFY(field->isVisible());
+    QCOMPARE(field->text(), QStringLiteral("1 LPV"));
+    QTest::keyClicks(field, QStringLiteral("x"));
+    QTest::keyClick(field, Qt::Key_Escape);
+    QVERIFY(field->isHidden());
+    QCOMPARE(typed.size(), size_t(2));
+
+    // The last row adds a label.
+    const QRectF add = legend.categoryLayout().add;
+    QTest::mouseClick(&legend, Qt::LeftButton, Qt::NoModifier, add.center().toPoint());
+    QVERIFY(field->isVisible());
+    QVERIFY(field->text().isEmpty());
+    QTest::keyClicks(field, QStringLiteral("0 LA"));
+    QTest::keyClick(field, Qt::Key_Return);
+    QVERIFY(typed.back() == std::make_pair(-1, QStringLiteral("0 LA")));
   }
 
-  void strokeLabels() {
-    QVERIFY(strokeLabel(AnnotationTool::Paint, Qt::LeftButton, 3) == 3);
-    QVERIFY(strokeLabel(AnnotationTool::Paint, Qt::RightButton, 3) == 0);
-    QVERIFY(strokeLabel(AnnotationTool::Erase, Qt::LeftButton, 3) == 0);
-    QVERIFY(strokeLabel(AnnotationTool::Erase, Qt::RightButton, 3) == 0);
-    QVERIFY(!strokeLabel(AnnotationTool::Rotate, Qt::LeftButton, 3));
-    QVERIFY(!strokeLabel(AnnotationTool::Paint, Qt::MiddleButton, 3));
-  }
-
-  void strokeReleaseMissedWithoutButton() {
-    QVERIFY(strokeReleaseMissed(QEvent::MouseMove, Qt::NoButton, Qt::NoButton));
-    QVERIFY(!strokeReleaseMissed(QEvent::MouseMove, Qt::NoButton, Qt::LeftButton));
-    QVERIFY(strokeReleaseMissed(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton));
-    QVERIFY(!strokeReleaseMissed(
-        QEvent::MouseButtonPress, Qt::RightButton, Qt::LeftButton | Qt::RightButton));
-    QVERIFY(!strokeReleaseMissed(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton));
+  void legendOffersUndoAndSaveWhileUnsaved() {
+    ColorBarWidget legend;
+    showLabels(legend);
+    auto* undo = legend.findChild<QToolButton*>(QStringLiteral("legendUndo"));
+    auto* save = legend.findChild<QToolButton*>(QStringLiteral("legendSave"));
+    QVERIFY(undo && save && undo->isHidden() && save->isHidden());
+    QSignalSpy undone(&legend, &ColorBarWidget::undoRequested);
+    QSignalSpy saved(&legend, &ColorBarWidget::saveRequested);
+    legend.setUnsaved(true, true);
+    QVERIFY(undo->isVisible() && save->isVisible());
+    QVERIFY(legend.rect().contains(undo->geometry()) && legend.rect().contains(save->geometry()));
+    QVERIFY(!undo->geometry().intersects(save->geometry()));
+    QTest::mouseClick(undo, Qt::LeftButton);
+    QTest::mouseClick(save, Qt::LeftButton);
+    QCOMPARE(undone.count(), 1);
+    QCOMPARE(saved.count(), 1);
+    legend.setUnsaved(false, true);
+    QVERIFY(undo->isHidden() && save->isVisible());
   }
 };
 

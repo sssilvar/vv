@@ -1,7 +1,7 @@
+#include "BrushBar.h"
 #include "ColorBarWidget.h"
 #include "ColorPanel.h"
 #include "Extensions.h"
-#include "FieldChip.h"
 #include "LayersPanel.h"
 #include "Menu.h"
 #include "MenuTesting.h"
@@ -60,6 +60,7 @@
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkImageData.h>
 #include <vtkIntArray.h>
+#include <vtkLongLongArray.h>
 #include <vtkLookupTable.h>
 #include <vtkMapper.h>
 #include <vtkMatrix4x4.h>
@@ -171,6 +172,14 @@ private:
 class ViewerTests : public QObject {
   Q_OBJECT
 
+  static vtkIdType countValue(vtkDataArray* array, double value) {
+    vtkIdType count = 0;
+    for (vtkIdType tuple = 0; tuple < array->GetNumberOfTuples(); ++tuple) {
+      count += array->GetTuple1(tuple) == value ? 1 : 0;
+    }
+    return count;
+  }
+
   static std::unique_ptr<ViewerWindow>
   viewer(CountingWindow* window, MeshLoadResult load, const ViewerOptions& options) {
     auto result =
@@ -180,6 +189,22 @@ class ViewerTests : public QObject {
     result->onViewportResize();
     result->renderer_.resetCamera();
     return result;
+  }
+
+  static std::unique_ptr<ViewerWindow>
+  explodedViewer(CountingWindow* window, int files, size_t fields) {
+    auto load = testMeshes(files);
+    auto* points = load.meshes.meshes.front()->GetPointData();
+    points->RemoveArray("regions");
+    for (size_t i = 1; i < fields; ++i) {
+      vtkNew<vtkFloatArray> field;
+      field->DeepCopy(points->GetArray("voltage"));
+      field->SetName(("field" + std::to_string(i)).c_str());
+      points->AddArray(field);
+    }
+    ViewerOptions options;
+    options.explode = true;
+    return viewer(window, std::move(load), options);
   }
 
   // The legends of the tiles showing the field of this name, in tile order.
@@ -192,6 +217,31 @@ class ViewerTests : public QObject {
       }
     }
     return legends;
+  }
+
+  static ColorBarWidget* singleLegend(const ViewerWindow& view, const std::string& name) {
+    const auto legends = legendsOf(view, name);
+    return legends.size() == 1 ? legends.front() : nullptr;
+  }
+
+  // The pane's field at position alone, or plain geometry for -1.
+  static void showAt(ViewerWindow& view, size_t pane, int position) {
+    const std::vector<size_t>& fields = view.renderer_.panes()[pane].fields;
+    view.showFields(pane,
+                    position < 0 ? std::vector<size_t>{}
+                                 : std::vector<size_t>{fields[static_cast<size_t>(position)]});
+  }
+
+  // A tile for every field of every pane.
+  static void showEveryField(ViewerWindow& view) {
+    for (size_t pane = 0; pane < view.renderer_.panes().size(); ++pane) {
+      view.showFields(pane, view.renderer_.panes()[pane].fields);
+    }
+  }
+
+  // Only the named field, in the first pane.
+  static void showOnly(ViewerWindow& view, const std::string& name) {
+    view.showFields(0, {fieldNamed(view, name)});
   }
 
   static size_t fieldNamed(const ViewerWindow& view, const std::string& name) {
@@ -230,9 +280,13 @@ class ViewerTests : public QObject {
 
   QTemporaryDir configHome_;
 
+  // One dab with the selected label. The stroke stays open.
   static void paint(ViewerWindow& view) {
-    view.strokeValue_ = 1;
-    view.paintAtWidgetPos(widgetPointAt(view, 0.33, 0.27), 1);
+    if (!view.annotating()) {
+      view.toggleBrush();
+    }
+    view.strokeValue_ = view.selection_->value;
+    view.paintCells(view.brushCells(widgetPointAt(view, 0.33, 0.27)));
   }
 
 private slots:
@@ -441,28 +495,11 @@ private slots:
     load.volumes.push_back(volume(VolumeKind::Intensity, VTK_FLOAT, {4, 4, 4}, {}));
     auto view = viewer(window, std::move(load), {});
     QCOMPARE(view->sliceViews_.size(), size_t{3});
-    const int before = view->renderer_.panes().front().first;
+    const std::vector<size_t> before = view->renderer_.panes().front().shown;
 
     QTest::keyClick(view->sliceViews_.front(), Qt::Key_Space);
 
-    QVERIFY(view->renderer_.panes().front().first != before);
-  }
-
-  // Paint holds claim only bare keys while annotating: Ctrl+K stays the palette's.
-  void paintHoldsLeaveShortcuts() {
-    vtkNew<CountingWindow> window;
-    auto view = viewer(window, testMeshes(1), {});
-    const auto claimed = [&view](Qt::KeyboardModifiers modifiers) {
-      QKeyEvent event(QEvent::ShortcutOverride, Qt::Key_K, modifiers);
-      event.ignore();
-      QApplication::sendEvent(view->vtkWidget_, &event);
-      return event.isAccepted();
-    };
-
-    QVERIFY(!claimed(Qt::NoModifier));
-    view->annotateAction_->setChecked(true);
-    QVERIFY(claimed(Qt::NoModifier));
-    QVERIFY(!claimed(Qt::ControlModifier));
+    QVERIFY(view->renderer_.panes().front().shown != before);
   }
 
   void windowTitle_data() {
@@ -570,18 +607,16 @@ private slots:
     QCOMPARE(view->renderer_.getRenderer()->GetActiveCamera()->GetDistance(), distance);
     QCOMPARE(view->vtkWidget_, viewport);
     QCOMPARE(legendsOf(*view, "voltage").size(), size_t(1));
-    view->annotateAction_->setChecked(true);
     paint(*view);
     view->endStroke();
-    QVERIFY(!view->undoStack_.empty());
+    QVERIFY(!view->undo_.empty());
 
     auto next = testMeshes(1);
     view->applyResult(next.meshes.meshes.front(), {}, "normals");
-    QVERIFY(!view->annotating_ && view->undoStack_.empty());
-    view->annotateAction_->setChecked(true);
+    QVERIFY(!view->annotating() && view->undo_.empty());
     paint(*view);
     view->endStroke();
-    QVERIFY(!view->undoStack_.empty());
+    QVERIFY(!view->undo_.empty());
     QCOMPARE(view->activeMesh(), next.meshes.meshes.front().GetPointer());
   }
 
@@ -599,7 +634,8 @@ private slots:
     auto view = viewer(window, std::move(load), {});
     auto result = testMeshes(1);
     view->applyResult(result.meshes.meshes.front(), {"voltage"}, "test");
-    QCOMPARE(view->renderer_.panes().front().first, 1);
+    QCOMPARE(view->renderer_.panes().front().shown,
+             std::vector<size_t>{fieldNamed(*view, "voltage")});
     QVERIFY(view->isWindowModified());
     QVERIFY(view->windowFilePath().isEmpty());
     QVERIFY(view->inPlacePath().isEmpty());
@@ -634,7 +670,6 @@ private slots:
     QVERIFY(view->isWindowModified());
     QVERIFY(view->windowFilePath().isEmpty());
 
-    view->annotateAction_->setChecked(true);
     paint(*view);
     destination = directory.filePath("saved.vtk");
     QVERIFY(view->close());
@@ -652,13 +687,12 @@ private slots:
     QCOMPARE(field->GetRange()[1], 1.0);
   }
 
-  void annotationCloseDuringStroke() {
+  void closeDuringStroke() {
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.annotate = true;
-    auto view = viewer(window, testMeshes(1), options);
+    auto view = viewer(window, testMeshes(1), ViewerOptions{});
+    showOnly(*view, "voltage"); // no labels on view, so B starts the cell field "label"
     paint(*view);
-    QVERIFY(!view->currentStroke_.empty());
+    QVERIFY(!view->stroke_.empty());
     QVERIFY(!view->isWindowModified());
     bool prompted = false;
     QTimer::singleShot(
@@ -670,9 +704,9 @@ private slots:
     QVERIFY(prompted);
     QVERIFY(!close.isAccepted());
     QVERIFY(view->isWindowModified());
-    QVERIFY(view->currentStroke_.empty());
+    QVERIFY(view->stroke_.empty());
     QVERIFY(!view->strokeValue_);
-    QCOMPARE(view->undoStack_.size(), size_t(1));
+    QCOMPARE(view->undo_.size(), size_t(1));
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -735,13 +769,13 @@ private slots:
     auto view = viewer(window, std::move(load), ViewerOptions{});
     const auto& fields = view->renderer_.panes().front().fields;
     const auto field = std::find(fields.begin(), fields.end(), fieldNamed(*view, "regions"));
-    view->showField(0, static_cast<int>(std::distance(fields.begin(), field)));
+    showAt(*view, 0, static_cast<int>(std::distance(fields.begin(), field)));
     return view;
   }
 
   // Save confirms replacement, keeping the file's table and leaving
   // other files alone.
-  void annotationSavesInPlace() {
+  void labelsSaveInPlace() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const QString path = directory.filePath("mesh.vtk");
@@ -751,10 +785,17 @@ private slots:
     vtkNew<CountingWindow> window;
     auto view = openLegacy(window, path);
     QVERIFY(view);
-    view->annotateAction_->setChecked(true);
     QCOMPARE(view->inPlacePath(), QFileInfo(path).absoluteFilePath());
+    // B arms the first label of the field on view: regions' 0.
+    auto* regions = view->renderer_.getPrimaryMesh()->GetPointData()->GetArray("regions");
+    const vtkIdType zeros = countValue(regions, 0.0);
+    auto* legend = singleLegend(*view, "regions");
+    QVERIFY(legend);
+    auto* save = legend->findChild<QToolButton*>("legendSave");
+    QVERIFY(save && save->isHidden());
 
     paint(*view);
+    QVERIFY(view->annotating() && view->selection_->value == 0.0);
     QTimer::singleShot(0, view.get(), [&]() { answerQuestion(view.get(), "Cancel"); });
     QVERIFY(!view->saveMesh(ViewerWindow::SaveMode::InPlace));
     QVERIFY(view->isWindowModified());
@@ -771,10 +812,21 @@ private slots:
     confirm.start(10);
     QVERIFY2(view->saveMesh(ViewerWindow::SaveMode::InPlace), qPrintable(view->notice_->text()));
     QVERIFY(view->notice_->text().startsWith("Saved "));
-    view->undoStroke();
+    const vtkIdType painted = countValue(regions, 0.0);
+    QVERIFY(painted > zeros);
+    view->undoLabels();
+    QCOMPARE(countValue(regions, 0.0), zeros);
+    // Undoing a saved stroke is a new unsaved change. Leaving annotation moves
+    // the save action back to the legend.
+    QVERIFY(view->save_->isEnabled());
+    view->toggleBrush();
+    QVERIFY(view->isWindowModified() && !save->isHidden());
     QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
+    QVERIFY(save->isHidden());
     paint(*view);
-    QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
+    view->endStroke();
+    view->toggleBrush();
+    QTest::mouseClick(save, Qt::LeftButton);
     QVERIFY(!view->isWindowModified());
     QCOMPARE(replacements, 1);
     QCOMPARE(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden),
@@ -789,87 +841,180 @@ private slots:
     double rgba[4];
     table->GetTableValue(1, rgba);
     QCOMPARE(rgba[0], 0.8);
-    auto* labels = saved->GetOutput()->GetCellData()->GetArray("label");
-    QVERIFY(labels);
-    double range[2];
-    labels->GetRange(range);
-    QCOMPARE(range[1], 1.0);
+    QCOMPARE(countValue(saved->GetOutput()->GetPointData()->GetArray("regions"), 0.0), painted);
+    QVERIFY(!saved->GetOutput()->GetFieldData()->GetAbstractArray("regions.labels"));
+
+    // A name is saved with the file and read back with it.
+    view->typeLabel(fieldNamed(*view, "regions"), 0, QStringLiteral("0 LA"));
+    QVERIFY(view->saveMesh(ViewerWindow::SaveMode::InPlace));
+    auto reloaded = loadMeshes({path.toStdString()});
+    QVERIFY(reloaded.ok);
+    vtkNew<CountingWindow> again;
+    auto reopened = viewer(again, std::move(reloaded), ViewerOptions{});
+    const std::vector<Label>& labels =
+        reopened->renderer_.fields()[fieldNamed(*reopened, "regions")].analysis.labels;
+    QCOMPARE(labels.size(), size_t(20));
+    QVERIFY(labels.front().value == 0.0 && labels.front().name == "LA");
+    showOnly(*reopened, "regions");
+    auto* savedLegend = singleLegend(*reopened, "regions");
+    QVERIFY(savedLegend && !savedLegend->catEntries_.empty());
+    QCOMPARE(savedLegend->catEntries_.front().text(), QStringLiteral("0 LA"));
   }
 
-  // Filled-in swatches are only values the array stores exactly, filling them ends where
-  // doubles no longer step by one, and gaps take precedence over the next value.
-  void annotationSwatchesFitTheArray_data() {
-    QTest::addColumn<int>("type");
-    QTest::addColumn<QList<double>>("values");
-    QTest::addColumn<QList<double>>("swatches");
-    QTest::newRow("unsigned-char")
-        << VTK_UNSIGNED_CHAR << QList<double>{254.0, 255.0} << QList<double>{254.0, 255.0};
-    const double big = 9007199254740992.0; // 2^53
-    QTest::newRow("beyond-double-steps")
-        << VTK_DOUBLE << QList<double>{big, big + 2.0} << QList<double>{big, big + 2.0};
-    QTest::newRow("gap-and-next") << VTK_INT << QList<double>{1.0, 3.0}
-                                  << QList<double>{1.0, 2.0, 3.0, 4.0};
-    QTest::newRow("from-zero") << VTK_INT << QList<double>{0.0, 2.0}
-                               << QList<double>{0.0, 1.0, 2.0, 3.0};
-    QTest::newRow("gap-fills-the-bar")
-        << VTK_CHAR << QList<double>{1.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0}
-        << QList<double>{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0};
-  }
-
-  void annotationSwatchesFitTheArray() {
-    QFETCH(int, type);
-    QFETCH(QList<double>, values);
-    QFETCH(QList<double>, swatches);
-    vtkNew<CountingWindow> window;
+  void categorySpellingKeepsTheExactIds() {
     auto load = testMeshes(1);
-    auto& mesh = load.meshes.meshes.front();
-    vtkSmartPointer<vtkDataArray> zones;
-    zones.TakeReference(vtkDataArray::CreateDataArray(type));
-    zones->SetName("zones");
-    zones->SetNumberOfTuples(mesh->GetNumberOfPoints());
-    QVERIFY(zones->GetNumberOfTuples() >= values.size());
-    for (vtkIdType i = 0; i < zones->GetNumberOfTuples(); ++i) {
-      zones->SetTuple1(i, values[static_cast<int>(i % values.size())]);
+    auto* mesh = load.meshes.meshes.front().GetPointer();
+    vtkNew<vtkFloatArray> floats;
+    floats->SetName("fractions");
+    vtkNew<vtkIntArray> colors;
+    colors->SetName("vv_scalar");
+    const auto close = std::nextafter(0.1F, 1.0F);
+    for (vtkIdType i = 0; i < mesh->GetNumberOfPoints(); ++i) {
+      floats->InsertNextValue(i % 2 == 0 ? 0.1F : close);
+      colors->InsertNextValue(i % 2 == 0 ? 0 : 0xabcdef + 1);
     }
-    mesh->GetPointData()->AddArray(zones);
-    auto view = viewer(window, std::move(load), ViewerOptions{});
-    const auto& fields = view->renderer_.panes().front().fields;
-    const auto field = std::find(fields.begin(), fields.end(), fieldNamed(*view, "zones"));
-    QVERIFY(field != fields.end());
-    view->showField(0, static_cast<int>(std::distance(fields.begin(), field)));
+    mesh->GetPointData()->AddArray(floats);
+    mesh->GetPointData()->AddArray(colors);
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    showOnly(*view, "vv_scalar");
+    auto* legend = singleLegend(*view, "vv_scalar");
+    QVERIFY(legend && legend->catEntries_.size() == 2);
+    QCOMPARE(legend->catEntries_[1].text(), QStringLiteral("#abcdef"));
+    legend->editLabel(1, false);
+    QCOMPARE(legend->labelEditor_->text().trimmed(), QString::number(0xabcdef + 1));
+    QTest::keyClicks(legend->labelEditor_, "roof");
+    QTest::keyClick(legend->labelEditor_, Qt::Key_Return);
+    QCOMPARE(legend->catEntries_[1].text(), QString::number(0xabcdef + 1) + " roof");
+    view->undoLabels();
+    QCOMPARE(legend->catEntries_[1].text(), QStringLiteral("#abcdef"));
 
-    view->annotateAction_->setChecked(true);
+    showOnly(*view, "fractions");
+    const size_t field = fieldNamed(*view, "fractions");
+    legend = singleLegend(*view, "fractions");
+    QVERIFY(legend && legend->catEntries_.size() == 2);
+    QCOMPARE(legend->catEntries_[0].text(), QStringLiteral("0.1"));
+    QVERIFY(legend->catEntries_[1].text() != legend->catEntries_[0].text());
+    QCOMPARE(view->checkLabel(field, 0, "0.100000002").kind, LabelCheck::Invalid);
+    QCOMPARE(view->checkLabel(field, 1, "0.1").kind, LabelCheck::Merges);
+    legend->editLabel(0, false);
+    QTest::keyClicks(legend->labelEditor_, "scar");
+    QTest::keyClick(legend->labelEditor_, Qt::Key_Return);
+    QCOMPARE(legend->catEntries_[0].text(), QStringLiteral("0.1 scar"));
+    QCOMPARE(floats->GetValue(0), 0.1F);
+    QCOMPARE(floats->GetValue(1), close);
+    auto* table = view->renderer_.fields()[field].lut.GetPointer();
+    QCOMPARE(std::string(table->GetAnnotation(0)), std::string("0.1 scar"));
+    const auto labels = storedLabels(mesh, {"fractions", FieldAssociation::Point});
+    QVERIFY(labels.size() == 2 && labels[0].value == static_cast<double>(0.1F) &&
+            labels[1].value == static_cast<double>(close));
+  }
 
-    const QList<double> offered(view->labelValues_.begin() + 1, view->labelValues_.end());
-    QCOMPARE(offered, swatches);
-    const bool shortValues = std::all_of(swatches.begin(), swatches.end(), [](double v) {
-      return QString::number(v, 'g', 15).size() <= 2;
-    });
-    QStringList texts;
-    for (QAbstractButton* button : view->annotationBar_->findChildren<QAbstractButton*>()) {
-      if (button->isVisibleTo(view->annotationBar_) &&
-          button->accessibleName().startsWith(QStringLiteral("Label "))) {
-        texts << button->text();
-      }
+  void labelEditsBatchRendersAndKeepOrder() {
+    auto load = testMeshes(1);
+    auto* mesh = load.meshes.meshes.front().GetPointer();
+    vtkNew<vtkIntArray> ids;
+    ids->SetName("ids");
+    for (vtkIdType cell = 0; cell < mesh->GetNumberOfCells(); ++cell)
+      ids->InsertNextValue(1 + static_cast<int>(cell % 2));
+    mesh->GetCellData()->AddArray(ids);
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    const size_t field = fieldNamed(*view, "ids");
+    view->showFields(0, {field, fieldNamed(*view, "voltage")});
+    view->toggleBrush();
+    QVERIFY(view->regionBorders_);
+    auto* lines = view->regionBorders_->lines();
+    auto original = lines->GetMTime();
+    const auto dataTime = ids->GetMTime();
+    const auto& scene = view->renderer_.fields()[field];
+    const auto& labels = scene.analysis.labels;
+    window->renders = 0;
+    view->typeLabel(field, 0, "1 floor");
+    QCOMPARE(window->renders, 1);
+    QCOMPARE(lines->GetMTime(), original);
+    auto* dictionary = mesh->GetFieldData()->GetAbstractArray("ids.labels");
+    QVERIFY(dictionary);
+    const auto dictionaryTime = dictionary->GetMTime();
+    const auto count = scene.analysis.usageOf(1).primary;
+    view->strokeValue_ = 2.0;
+    view->paintCells({0, 0});
+    view->endStroke();
+    QCOMPARE(scene.analysis.usageOf(1).primary, count - 1);
+    view->undoLabels();
+    QCOMPARE(scene.analysis.usageOf(1).primary, count);
+    auto* kept = mesh->GetFieldData()->GetAbstractArray("ids.labels");
+    QVERIFY(kept);
+    QCOMPARE(kept->GetMTime(), dictionaryTime);
+    const auto afterStroke = ids->GetMTime();
+    QVERIFY(afterStroke > dataTime);
+    view->undoLabels();
+    QCOMPARE(ids->GetMTime(), afterStroke);
+    original = lines->GetMTime();
+    for (bool custom : {false, true}) {
+      if (custom)
+        view->moveLabel(field, 1, 0);
+      QCOMPARE(lines->GetMTime(), original);
+      view->strokeValue_ = 0.0;
+      view->paintCells({0});
+      const auto painted = lines->GetMTime();
+      QVERIFY(painted > original);
+      window->renders = 0;
+      view->endStroke();
+      QCOMPARE(window->renders, 1);
+      QCOMPARE(lines->GetMTime(), painted);
+      QVERIFY(labels.size() == 3 && labels[0].value == (custom ? 2 : 0) && labels[1].value == 1 &&
+              labels[2].value == (custom ? 0 : 2));
+      QCOMPARE(scene.globalRange[0], 0.0);
+      QCOMPARE(view->checkLabel(field, custom ? 2 : 0, "5").hint,
+               QStringLiteral("1 cell becomes 5."));
+      view->undoLabels();
+      QCOMPARE(scene.globalRange[0], 1.0);
+      QCOMPARE(ids->GetValue(0), 1);
+      QCOMPARE(labels.size(), size_t(2));
+      original = lines->GetMTime();
     }
-    QStringList expected;
-    for (int i = 0; i < swatches.size(); ++i) {
-      expected << (shortValues ? QString::number(swatches[i]) : QString::number(i + 1));
+  }
+
+  void labelsParseAndRecode() {
+    QVERIFY(!parseLabel(QStringLiteral("LAA")));
+    QVERIFY(!parseLabel(QString()));
+    const std::optional<Label> named = parseLabel(QStringLiteral(" 2  LAA roof "));
+    QVERIFY(named && named->value == 2.0 && named->name == "LAA roof");
+    const std::optional<Label> bare = parseLabel(QStringLiteral("-1.5"));
+    QVERIFY(bare && bare->value == -1.5 && bare->name.empty());
+    QCOMPARE(labelText({2.0, "LAA"}), QStringLiteral("2 LAA"));
+    QCOMPARE(labelText({2.0, {}}), QStringLiteral("2"));
+    QCOMPARE(labelName({2.0, "LAA"}), QStringLiteral("LAA"));
+    QCOMPARE(labelName({2.0, {}}), QStringLiteral("2"));
+
+    vtkNew<vtkUnsignedCharArray> bytes;
+    for (const int value : {1, 2, 2, 3}) {
+      bytes->InsertNextValue(static_cast<unsigned char>(value));
     }
-    QCOMPARE(texts, expected);
+    QVERIFY(storesValue(bytes, 255.0));
+    QVERIFY(!storesValue(bytes, 256.0) && !storesValue(bytes, -1.0) && !storesValue(bytes, 1.5));
+    vtkNew<vtkFloatArray> floats;
+    QVERIFY(storesValue(floats, 1.5) && storesValue(floats, 16777216.0));
+    QVERIFY(!storesValue(floats, 16777217.0)); // 2^24 + 1 rounds in a float
+    const TupleChanges changes = recode(bytes, 2.0, 7.0);
+    QCOMPARE(changes.size(), size_t(2));
+    QCOMPARE(countValue(bytes, 7.0), vtkIdType(2));
+    restoreTuples(bytes, changes);
+    QCOMPARE(countValue(bytes, 2.0), vtkIdType(2));
+    QCOMPARE(countValue(bytes, 7.0), vtkIdType(0));
   }
 
 #ifdef Q_OS_UNIX
   // A save that cannot write keeps the original file and the unsaved state. Unix only:
   // a read-only directory on Windows still takes new files.
-  void annotationFailedSaveKeepsTheFile() {
+  void failedSaveKeepsTheFile() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const QString path = directory.filePath("mesh.vtk");
     vtkNew<CountingWindow> window;
     auto view = openLegacy(window, path);
     QVERIFY(view);
-    view->annotateAction_->setChecked(true);
     QFile original(path);
     QVERIFY(original.open(QIODevice::ReadOnly));
     const QByteArray bytes = original.readAll();
@@ -900,9 +1045,8 @@ private slots:
   // the two from z-fighting.
   void brushPreviewDrawsOverTheMesh() {
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.annotate = true;
-    auto view = viewer(window, testMeshes(1), options);
+    auto view = viewer(window, testMeshes(1), ViewerOptions{});
+    view->toggleBrush();
 
     view->updateBrushPreview(widgetPointAt(*view, 0.33, 0.27));
 
@@ -914,130 +1058,655 @@ private slots:
     QVERIFY(factor < 0.0 && units < 0.0);
   }
 
-  // Compare puts the painted view on the left and maps of the file's other fields on the
-  // right, each with its legend and chip. Only the painted view takes strokes; the maps
-  // outline what is painted.
-  void annotationComparesMaps() {
+  void missingLabelArrayStopsTheBrush() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), {});
+    showOnly(*view, "regions");
+    view->toggleBrush();
+    view->brushBar_->setTool(AnnotationTool::Paint);
+    const QPoint pos = widgetPointAt(*view, 0.33, 0.27).toPoint();
+    view->updateBrushPreview(pos);
+    QVERIFY(view->previewActor_ && view->previewActor_->GetVisibility());
+
+    view->renderer_.getPrimaryMesh()->GetPointData()->RemoveArray("regions");
+    view->updateBrushPreview(pos);
+    QVERIFY(!view->previewActor_->GetVisibility());
+    QTest::mousePress(view->vtkWidget_, Qt::RightButton, Qt::NoModifier, pos);
+    QVERIFY(!view->strokeValue_);
+    QTest::mouseRelease(view->vtkWidget_, Qt::RightButton, Qt::NoModifier, pos);
+    QVERIFY(!view->isWindowModified());
+  }
+
+  // The exploded view shows every field of a file as tiles, and T takes it back to one.
+  void explodedViewShowsEveryField() {
+    vtkNew<CountingWindow> window;
+    ViewerOptions options;
+    options.explode = true;
+    auto view = viewer(window, testMeshes(2), options);
+    const std::vector<Pane>& panes = view->renderer_.panes();
+    QCOMPARE(panes.size(), size_t(2));
+    QCOMPARE(panes[0].shown, panes[0].fields);
+    QCOMPARE(panes[1].shown, panes[1].fields);
+    QVERIFY(panes[0].fields.size() > 1);
+
+    view->setActivePane(1);
+    QVERIFY(view->explodeAction_->shortcut() == QKeySequence(Qt::Key_T));
+    view->explodeAction_->trigger();
+    QCOMPARE(panes[1].shown, std::vector<size_t>{panes[1].fields.front()});
+    // Files whose fields are linked follow each other.
+    QVERIFY(view->renderer_.fieldsLinked());
+    QCOMPARE(panes[0].shown, panes[1].shown);
+    view->explodeAction_->trigger();
+    QCOMPARE(panes[1].shown, panes[1].fields);
+    QCOMPARE(panes[0].shown, panes[0].fields);
+    // The pager's last button does the same, and shows which view is on.
+    QToolButton* button = nullptr;
+    for (QToolButton* candidate : view->paneUi_[1].pager->findChildren<QToolButton*>()) {
+      if (candidate->accessibleName() == QStringLiteral("Exploded view")) {
+        button = candidate;
+      }
+    }
+    QVERIFY(button && button->isEnabled() && button->isChecked());
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(panes[1].shown, std::vector<size_t>{panes[1].fields.front()});
+    QVERIFY(!button->isChecked());
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(panes[1].shown, panes[1].fields);
+    QVERIFY(button->isChecked());
+    // From a few fields checked by hand, it shows them all.
+    view->showFields(1, {panes[1].fields.back()});
+    view->explode(1);
+    QCOMPARE(panes[1].shown, panes[1].fields);
+  }
+
+  void linkedPaneKeepsPageForMissingField() {
+    vtkNew<CountingWindow> window;
+    auto view = explodedViewer(window, 2, kMaxTiles + 1);
+    const Pane& pane = view->renderer_.panes().front();
+    view->linkAction_->setChecked(true);
+    view->showFields(1, {fieldNamed(*view, "regions")});
+    QCOMPARE(pane.shown.size(), kMaxTiles);
+    view->stepPane(0, 1);
+    QCOMPARE(pane.shown, std::vector<size_t>{pane.fields.back()});
+  }
+
+  void annotationAddsAPageToAFullGrid() {
+    vtkNew<CountingWindow> window;
+    auto view = explodedViewer(window, 1, kMaxTiles);
+    const Pane& pane = view->renderer_.panes().front();
+    const auto first = pane.shown;
+    view->toggleBrush();
+    view->toggleBrush();
+    QCOMPARE(pane.shown, first);
+    view->stepPane(0, 1);
+    QCOMPARE(pane.shown, std::vector<size_t>{fieldNamed(*view, "label")});
+  }
+
+  void explodedViewPagesAndMakesRoomForAnnotation() {
+    vtkNew<CountingWindow> window;
+    auto view = explodedViewer(window, 1, kMaxTiles + 1);
+    const Pane& pane = view->renderer_.panes().front();
+    const auto first = pane.shown;
+    QCOMPARE(first.size(), kMaxTiles);
+    view->stepPane(0, 1);
+    QCOMPARE(pane.shown, std::vector<size_t>{pane.fields.back()});
+    view->stepPane(0, -1);
+    QCOMPARE(pane.shown, first);
+    view->toggleBrush();
+    QVERIFY(view->annotating());
+    QCOMPARE(pane.shown.back(), view->selection_->field);
+    QCOMPARE(pane.shown.size(), kMaxTiles);
+    view->toggleBrush();
+    QCOMPARE(pane.shown, first);
+    view->stepPane(0, 1);
+    QCOMPARE(pane.shown.size(), size_t(2));
+    view->explode(0);
+    QCOMPARE(pane.shown.size(), size_t(1));
+  }
+
+  void integerLabelEditsRequireLosslessValues() {
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(1);
+    auto* mesh = load.meshes.meshes.front().GetPointer();
+    vtkNew<vtkLongLongArray> ids;
+    ids->SetName("ids");
+    constexpr long long limit = 1LL << 53;
+    for (vtkIdType i = 0; i < mesh->GetNumberOfPoints(); ++i)
+      ids->InsertNextValue(i % 3 == 0 ? 1 : limit + i % 2);
+    mesh->GetPointData()->AddArray(ids);
+    auto view = viewer(window, std::move(load), {});
+    // GetTuple1 rounds two distinct IDs to the same double, so undo cannot restore both.
+    const size_t field = fieldNamed(*view, "ids");
+    QVERIFY(!view->labelsEditable(field));
+    QVERIFY(!storesValue(ids, static_cast<double>(limit)));
+    QVERIFY(storesValue(ids, static_cast<double>(limit - 1)));
+  }
+
+  void removingSelectionSkipsInvalidFileLabels() {
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(1);
+    auto* mesh = load.meshes.meshes.front().GetPointer();
+    vtkNew<vtkUnsignedCharArray> values;
+    values->SetName("zones");
+    for (vtkIdType i = 0; i < mesh->GetNumberOfPoints(); ++i)
+      values->InsertNextValue(static_cast<unsigned char>(1 + i % 2));
+    mesh->GetPointData()->AddArray(values);
+    const ScalarField zones{"zones", FieldAssociation::Point};
+    storeLabels(mesh,
+                zones,
+                analyzeScalar(
+                    {mesh}, zones.name, zones.association, {{256, {}}, {1, {}}, {2, {}}, {3, {}}}));
+    auto view = viewer(window, std::move(load), {});
+    showOnly(*view, "zones");
+    const size_t field = fieldNamed(*view, "zones");
+    view->selectLabel(field, 3);
+    view->toggleBrush();
+    view->removeLabel(field, 3.0);
+    QVERIFY(view->annotating() && !view->painting());
+    QCOMPARE(view->selection_->value, 1.0);
+  }
+
+  void annotationProtectsExistingArrays() {
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(1);
+    vtkNew<vtkFloatArray> vector;
+    vector->SetName("label");
+    vector->SetNumberOfComponents(3);
+    vector->SetNumberOfTuples(load.meshes.meshes.front()->GetNumberOfCells());
+    vector->Fill(2.0);
+    load.meshes.meshes.front()->GetCellData()->AddArray(vector);
+    auto view = viewer(window, std::move(load), {});
+
+    showOnly(*view, "voltage");
+    view->brushAction_->trigger();
+    QCOMPARE(view->activeMesh()->GetCellData()->GetArray("label"), vector.GetPointer());
+    QVERIFY(!view->annotating() && !view->brushAction_->isChecked());
+  }
+
+  static QAbstractButton* barButton(BrushBar* bar, const QString& name) {
+    for (auto* button : bar->findChildren<QAbstractButton*>())
+      if (button->accessibleName() == name)
+        return button;
+    return nullptr;
+  }
+
+  static void clickLabel(ColorBarWidget* legend, int entry) {
+    const auto layout = legend->categoryLayout();
+    const auto row = entry < 0 ? layout.add : layout.entries.at(static_cast<size_t>(entry));
+    QVERIFY(!row.isEmpty());
+    QTest::mouseClick(legend, Qt::LeftButton, Qt::NoModifier, row.center().toPoint());
+  }
+
+  void addingLabelDoesNotStartPainting() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), {});
+    showOnly(*view, "regions");
+    auto* viewport = view->vtkWidget_;
+    auto* legend = singleLegend(*view, "regions");
+    QVERIFY(legend);
+    auto* array = view->activeMesh()->GetPointData()->GetArray("regions");
+    const int added = static_cast<int>(legend->catEntries_.size());
+    clickLabel(legend, -1);
+    auto* editor = legend->labelEditor_;
+    QVERIFY(editor->isVisibleTo(viewport));
+    QTest::keyClicks(editor, "20 scar");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(legend->selected_, added);
+    QVERIFY(!view->annotating() && !view->brushAction_->isChecked());
+    QVERIFY(view->brushBar_->isHidden());
+    clickLabel(legend, 7);
+    QCOMPARE(view->selection_->value, 7.0);
+    clickLabel(legend, added);
+    QVERIFY(!view->annotating());
+    view->brushAction_->trigger();
+    QCOMPARE(view->selection_->value, 20.0);
+    QVERIFY(view->annotating() && !view->painting());
+    const QPoint pos = widgetPointAt(*view, 0.33, 0.27).toPoint();
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+    QCOMPARE(view->undo_.size(), size_t(1));
+    QCOMPARE(countValue(array, 20.0), vtkIdType(0));
+    QTest::keyPress(viewport, Qt::Key_A);
+    QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+    // Until release the legend still marks this first stroke's label as unused.
+    view->removeLabel(view->selection_->field, 20.0);
+    QVERIFY(view->annotating() && view->selection_);
+    QCOMPARE(view->selection_->value, 20.0);
+    QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+    QTest::keyRelease(viewport, Qt::Key_A);
+    QVERIFY(!view->painting());
+    QVERIFY(countValue(array, 20.0) > 0);
+    view->undoLabels();
+    view->undoLabels();
+    QCOMPARE(countValue(array, 20.0), vtkIdType(0));
+    QVERIFY(!view->isWindowModified() && !view->painting());
+    QCOMPARE(legend->catEntries_.size(), static_cast<size_t>(added));
+    view->moveLabel(view->selection_->field, 7, 0);
+    QTest::keyClick(viewport, Qt::Key_7);
+    QCOMPARE(view->selection_->value, 7.0);
+    QCOMPARE(legend->selected_, 0);
+  }
+
+  void labelDraftStaysWithItsField() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), {});
+    showOnly(*view, "voltage");
+    view->toggleBrush();
+    auto* legend = view->annotationLegend();
+    QVERIFY(legend);
+    clickLabel(legend, -1);
+    QTest::keyClicks(legend->labelEditor_, "37 draft");
+    view->showFields(0, {fieldNamed(*view, "regions")});
+    QVERIFY(legend->labelEditor_->isHidden());
+    QVERIFY(!view->isWindowModified());
+    QVERIFY(!view->annotating());
+    QCOMPARE(legend->catEntries_.size(), size_t(20));
+  }
+
+  // Synthetic 64-bit point labels. Hold-to-paint must never introduce the erase value.
+  void heldPaintUsesSelectedRegion() {
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(1);
+    auto* mesh = load.meshes.meshes.front().GetPointer();
+    vtkNew<vtkLongLongArray> regions;
+    regions->SetName("regions");
+    for (vtkIdType i = 0; i < mesh->GetNumberOfPoints(); ++i)
+      regions->InsertNextValue(1 + i % 9);
+    mesh->GetPointData()->AddArray(regions);
+    auto view = viewer(window, std::move(load), {});
+    showOnly(*view, "regions");
+    view->toggleBrush();
+    auto* viewport = view->vtkWidget_;
+    auto* legend = singleLegend(*view, "regions");
+    QVERIFY(legend && view->selection_);
+    auto* array = view->labelArray(view->selection_->field);
+    QVERIFY(array);
+    QCOMPARE(array->GetDataType(), VTK_LONG_LONG);
+    const QPoint from = widgetPointAt(*view, 0.33, 0.27).toPoint();
+    const QPoint to = widgetPointAt(*view, 0.6, 0.6).toPoint();
+    auto* erase = barButton(view->brushBar_, "Erase");
+    QVERIFY(erase);
+    QTest::mouseClick(erase, Qt::LeftButton);
+    for (const auto button : {Qt::LeftButton, Qt::RightButton}) {
+      const int value = button == Qt::LeftButton ? 7 : 4;
+      if (button == Qt::LeftButton)
+        clickLabel(legend, value - 1);
+      else
+        QTest::keyClick(viewport, Qt::Key_4);
+      QCOMPARE(legend->selected_, value - 1);
+      QCOMPARE(view->selection_->value, static_cast<double>(value));
+      const auto key = button == Qt::LeftButton ? Qt::Key_A : Qt::Key_J;
+      QTest::keyPress(viewport, key);
+      QTest::mousePress(viewport, button, Qt::NoModifier, from);
+      QTest::keyClick(viewport, Qt::Key_2);
+      QCOMPARE(view->selection_->value, 2.0);
+      QVERIFY(view->strokeValue_ && *view->strokeValue_ == value);
+      QTest::keyRelease(viewport, key);
+      QVERIFY(erase->isChecked());
+      const auto painted = countValue(array, value);
+      QMouseEvent move(QEvent::MouseMove,
+                       QPointF(to),
+                       QPointF(viewport->mapToGlobal(to)),
+                       Qt::NoButton,
+                       button,
+                       Qt::NoModifier);
+      QApplication::sendEvent(viewport, &move);
+      QVERIFY(countValue(array, value) > painted);
+      QTest::mouseRelease(viewport, button, Qt::NoModifier, to);
+      QCOMPARE(view->undo_.size(), size_t(1));
+      for (vtkIdType i = 0; i < array->GetNumberOfTuples(); ++i) {
+        const auto actual = array->GetTuple1(i);
+        QVERIFY(actual == value || actual == static_cast<double>(1 + i % 9));
+      }
+      QCOMPARE(view->renderer_.fields()[view->selection_->field].analysis.labels.size(), size_t(9));
+      view->undoLabels();
+      QVERIFY(!view->isWindowModified() && !view->save_->isEnabled());
+      for (vtkIdType i = 0; i < array->GetNumberOfTuples(); ++i)
+        QCOMPARE(array->GetTuple1(i), static_cast<double>(1 + i % 9));
+    }
+  }
+
+  void annotationToolsAndShortcuts() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), {});
+    QVERIFY(!view->save_->isEnabled());
+    QVERIFY(!view->undoKey_->isEnabled());
+    showOnly(*view, "voltage");
+    auto* viewport = view->vtkWidget_;
+    const auto before = view->renderer_.panes().front().shown;
+    view->brushAction_->trigger();
+    auto* array = view->activeMesh()->GetCellData()->GetArray("label");
+    QVERIFY(array);
+    auto* rotate = barButton(view->brushBar_, "Rotate");
+    auto* erase = barButton(view->brushBar_, "Erase");
+    auto* paintButton = barButton(view->brushBar_, "Paint");
+    QVERIFY(rotate && erase && paintButton);
+    QVERIFY(rotate->isChecked());
+    QTest::keyClick(viewport, Qt::Key_9);
+    QCOMPARE(view->selection_->value, 9.0);
+    QTest::keyClick(viewport, Qt::Key_1);
+    QCOMPARE(view->selection_->value, 1.0);
+    QTest::mouseClick(rotate, Qt::LeftButton);
+    const QPoint pos = widgetPointAt(*view, 0.35, 0.3).toPoint();
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+    QVERIFY(view->undo_.empty());
+    QTest::keyPress(viewport, Qt::Key_A);
+    QVERIFY(paintButton->isChecked());
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+    QTest::keyRelease(viewport, Qt::Key_A);
+    QVERIFY(rotate->isChecked());
+    const auto painted = countValue(array, 1.0);
+    QVERIFY(painted > 0);
+    QTest::keyPress(viewport, Qt::Key_K);
+    QVERIFY(erase->isChecked());
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, pos);
+    QTest::keyRelease(viewport, Qt::Key_K);
+    QCOMPARE(countValue(array, 1.0), vtkIdType(0));
+    view->undoLabels();
+    QCOMPARE(countValue(array, 1.0), painted);
+    QTest::mouseClick(paintButton, Qt::LeftButton);
+    QTest::mouseClick(viewport, Qt::RightButton, Qt::NoModifier, pos);
+    QCOMPARE(countValue(array, 1.0), vtkIdType(0));
+    const auto target = view->selection_->field;
+    const auto& shown = view->renderer_.panes().front().shown;
+    view->explodeAction_->trigger();
+    QCOMPARE(shown, (std::vector<size_t>{target, fieldNamed(*view, "voltage")}));
+    view->explodeAction_->trigger();
+    QCOMPARE(shown.size(), size_t(3));
+    view->explodeAction_->trigger();
+    QCOMPARE(shown, std::vector<size_t>{target});
+    view->fieldsAction_->trigger();
+    QVERIFY(chooseMenuRow(view.get(), "voltage"));
+    QCOMPARE(shown, (std::vector<size_t>{target, fieldNamed(*view, "voltage")}));
+    view->toggleBrush();
+    QCOMPARE(view->renderer_.panes().front().shown, before);
+  }
+
+  void multipartAnnotationOnlyEditsFirstPart() {
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(2);
+    load.meshes.groups = {{"multipart", {0, 1}}};
+    auto view = viewer(window, std::move(load), {});
+    QVERIFY(view->brushAction_->isEnabled());
+    const size_t regions = fieldNamed(*view, "regions");
+    const auto& scene = view->renderer_.fields()[regions];
+    // The exported part can no longer infer 0, even though another part still uses it.
+    view->mergeLabel(regions, 0, 1);
+    auto* primary = view->renderer_.getPrimaryMesh();
+    QVERIFY(storedLabels(primary, scene.field) == scene.analysis.labels);
+    view->undoLabels();
+    QVERIFY(storedLabels(primary, scene.field).empty());
+    view->typeLabel(regions, 0, "0 roof");
+    view->mergeLabel(regions, 0, 1);
+    const auto& labels = view->renderer_.fields()[regions].analysis.labels;
+    QVERIFY(labels.front().value == 0 && labels.front().name == "roof");
+    QCOMPARE(countValue(view->labelArray(regions), 0.0), vtkIdType(0));
+    QVERIFY(countValue(view->load_.meshes.meshes.back()->GetPointData()->GetArray("regions"), 0.0) >
+            0);
+    showOnly(*view, "voltage");
+    view->toggleBrush();
+    QVERIFY(view->annotating());
+    QVERIFY(view->load_.meshes.meshes.front()->GetCellData()->GetArray("label"));
+    QVERIFY(!view->load_.meshes.meshes.back()->GetCellData()->GetArray("label"));
+    QVERIFY(view->inPlacePath().isEmpty());
+  }
+
+  // B with no labels on view adds the file's cell field "label" to it and arms its 1; B
+  // again stops the brush, and once more picks the same label up.
+  void brushStartsALabelField() {
     vtkNew<CountingWindow> window;
     auto view = viewer(window, testMeshes(1), ViewerOptions{});
-    view->annotateAction_->setChecked(true);
-    const std::vector<Tile>& tiles = view->renderer_.tiles();
-    // The first map shows the field shown before, then the next one.
     const Pane& pane = view->renderer_.panes().front();
-    const size_t shown = pane.fields[static_cast<size_t>(pane.first)];
-    const size_t other = pane.fields[pane.first == 0 ? 1 : 0];
+    showOnly(*view, "voltage");
+    vtkDataSet* mesh = view->renderer_.getPrimaryMesh();
+    QVERIFY(!mesh->GetCellData()->GetArray("label"));
 
-    // The file has two fields besides the painted label array, so two maps at most.
-    view->setCompareMaps(3);
-    view->panesChanged();
-    QCOMPARE(view->compareCount_, size_t(2));
-    QVERIFY(!tiles[0].reference && tiles[1].reference && tiles[2].reference);
-    QVERIFY(tiles[1].field == shown && tiles[2].field == other);
-    QVERIFY(view->legends_[0]->isHidden());
-    QVERIFY(!view->legends_[1]->isHidden() && !view->legends_[2]->isHidden());
-    QVERIFY(!view->compareChips_[0]->isHidden() && view->compareChips_[2]->isHidden());
-    QCOMPARE(view->compareChips_[0]->text(),
-             QString::fromStdString(view->renderer_.fields()[shown].field.name));
+    view->brushAction_->trigger();
+    QVERIFY(mesh->GetCellData()->GetArray("label"));
+    const size_t label = fieldNamed(*view, "label");
+    QVERIFY(label < view->renderer_.fields().size());
+    QCOMPARE(pane.shown, std::vector<size_t>{label});
+    QVERIFY(view->annotating() && view->selection_->field == label &&
+            view->selection_->value == 1.0);
+    QVERIFY(view->brushAction_->isChecked());
+    QVERIFY(!view->isWindowModified());
+    auto* legend = singleLegend(*view, "label");
+    QVERIFY(legend);
+    QVERIFY(!barButton(view->brushBar_, "Add label"));
+    QVERIFY(!barButton(view->brushBar_, "Label 1"));
+    QVERIFY(!legend->isHidden());
+    QCOMPARE(legend->form(), LegendForm::Full);
+    QCOMPARE(legend->selected_, 1);
+    // 1 waits for its first cell.
+    QVERIFY(legend->catEntries_[0].present && !legend->catEntries_[1].present);
+    QVERIFY(view->brushBar_->isVisibleTo(view->vtkWidget_));
 
-    // The brush preview shows in the maps as in the painted view.
+    paint(*view);
+    view->endStroke();
+    QVERIFY(legend->catEntries_[1].present);
+    QVERIFY(view->isWindowModified());
+
+    view->brushAction_->trigger();
+    QVERIFY(!view->annotating() && !view->brushAction_->isChecked());
+    QVERIFY(view->brushBar_->isHidden());
+    view->brushAction_->trigger();
+    QVERIFY(view->annotating() && view->selection_->field == label &&
+            view->selection_->value == 1.0);
+    // A file's own "label" of one value takes the brush too.
+    vtkNew<CountingWindow> other;
+    auto load = testMeshes(1);
+    vtkNew<vtkIntArray> blank;
+    blank->SetName("label");
+    blank->SetNumberOfTuples(load.meshes.meshes.front()->GetNumberOfCells());
+    blank->FillComponent(0, 0.0);
+    load.meshes.meshes.front()->GetCellData()->AddArray(blank);
+    auto opened = viewer(other, std::move(load), ViewerOptions{});
+    showOnly(*opened, "voltage");
+    opened->toggleBrush();
+    QVERIFY(opened->annotating() && opened->selection_->field == fieldNamed(*opened, "label"));
+    QVERIFY(opened->selection_->value == 1.0);
+  }
+
+  // The selected label paints from any tile. The other tiles
+  // outline its regions, and the brush stops when its field leaves the view.
+  void selectedLabelPaintsFromAnyTile() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), ViewerOptions{});
+    const std::vector<Tile>& tiles = view->renderer_.tiles();
+    const Pane& pane = view->renderer_.panes().front();
+    showEveryField(*view);
+    QCOMPARE(pane.shown.size(), size_t(2));
+    const size_t regions = fieldNamed(*view, "regions");
+    auto* array = view->renderer_.getPrimaryMesh()->GetPointData()->GetArray("regions");
+    const vtkIdType threes = countValue(array, 3.0);
+
+    // Choose a label before opening annotation.
+    auto* legend = singleLegend(*view, "regions");
+    QVERIFY(legend);
+    emit legend->labelChosen(3);
+    QVERIFY(!view->annotating());
+    view->toggleBrush();
+    QVERIFY(!view->painting());
+    QTest::keyPress(view->vtkWidget_, Qt::Key_A);
+    QVERIFY(view->annotating() && view->selection_->field == regions &&
+            view->selection_->value == 3.0);
+    QVERIFY(view->brushAction_->isChecked());
+    QVERIFY(!view->legends_[0]->isHidden() && !view->legends_[1]->isHidden());
+    QCOMPARE(legend->selected_, 3);
+    auto* voltage = singleLegend(*view, "voltage");
+    QVERIFY(voltage);
+    QCOMPARE(voltage->selected_, -1);
+    QVERIFY(view->regionBorders_ && view->regionBorders_->lines()->GetNumberOfLines() > 0);
+
+    // The brush preview shows in every tile.
     view->updateBrushPreview(widgetPointAt(*view, 0.33, 0.27));
     QVERIFY(view->previewActor_->GetVisibility());
     QVERIFY(tiles[0].renderer->HasViewProp(view->previewActor_));
     QVERIFY(tiles[1].renderer->HasViewProp(view->previewActor_));
 
-    // The same mesh point, in the top map: no stroke lands there.
-    vtkRenderer* map = tiles[1].renderer;
-    map->SetWorldPoint(0.33, 0.27, 0.0, 1.0);
-    map->WorldToDisplay();
-    const double* display = map->GetDisplayPoint();
-    const double scale = view->vtkWidget_->devicePixelRatioF();
-    view->strokeValue_ = 1;
-    view->paintAtWidgetPos({display[0] / scale, view->vtkWidget_->height() - display[1] / scale},
-                           1);
-    view->endStroke();
-    QVERIFY(view->undoStack_.empty());
-    QCOMPARE(view->regionBorders_->lines()->GetNumberOfLines(), vtkIdType(0));
-    paint(*view);
-    view->endStroke();
-    QCOMPARE(view->undoStack_.size(), size_t(1));
-    QVERIFY(view->regionBorders_->lines()->GetNumberOfLines() > 0);
-    view->undoStroke();
-    QCOMPARE(view->regionBorders_->lines()->GetNumberOfLines(), vtkIdType(0));
+    // The same mesh point in the other tile takes the stroke too.
+    for (const size_t tile : {size_t(0), size_t(1)}) {
+      vtkRenderer* renderer = tiles[tile].renderer;
+      renderer->SetWorldPoint(0.33 + 0.3 * static_cast<double>(tile), 0.27, 0.0, 1.0);
+      renderer->WorldToDisplay();
+      const double* display = renderer->GetDisplayPoint();
+      const double scale = view->vtkWidget_->devicePixelRatioF();
+      const vtkIdType before = countValue(array, 3.0);
+      view->strokeValue_ = view->selection_->value;
+      view->paintCells(
+          view->brushCells({display[0] / scale, view->vtkWidget_->height() - display[1] / scale}));
+      view->endStroke();
+      QVERIFY(countValue(array, 3.0) > before);
+    }
+    QCOMPARE(view->undo_.size(), size_t(2));
+    view->undoLabels();
+    view->undoLabels();
+    QCOMPARE(countValue(array, 3.0), threes);
+    QVERIFY(view->undo_.empty());
 
-    // A field another map shows trades places, and back.
-    view->openCompareList(1);
-    const QString shownName = overlay::fromView(view->renderer_.fields()[shown].field.name);
-    QVERIFY(chooseMenuRow(view.get(), shownName));
-    QVERIFY(tiles[1].field == other && tiles[2].field == shown);
-    view->openCompareList(0);
-    QVERIFY(chooseMenuRow(view.get(), shownName));
-    QVERIFY(tiles[1].field == shown && tiles[2].field == other);
+    // A left drag on the mesh is a stroke, undone as one; with Shift it is the camera's.
+    const QPoint from = widgetPointAt(*view, 0.33, 0.27).toPoint();
+    const QPoint to = widgetPointAt(*view, 0.6, 0.6).toPoint();
+    QTest::mousePress(view->vtkWidget_, Qt::LeftButton, Qt::ShiftModifier, from);
+    QVERIFY(!view->strokeValue_);
+    QTest::mouseRelease(view->vtkWidget_, Qt::LeftButton, Qt::ShiftModifier, from);
+    QVERIFY(view->undo_.empty());
+    QTest::mousePress(view->vtkWidget_, Qt::LeftButton, Qt::NoModifier, from);
+    QVERIFY(view->strokeValue_);
+    QTest::mouseMove(view->vtkWidget_, to);
+    QTest::mouseRelease(view->vtkWidget_, Qt::LeftButton, Qt::NoModifier, to);
+    QVERIFY(!view->strokeValue_);
+    QCOMPARE(view->undo_.size(), size_t(1));
+    QVERIFY(countValue(array, 3.0) > threes);
+    QVERIFY(view->undoKey_->isEnabled());
+    view->undoKey_->trigger();
+    QVERIFY(!view->undoKey_->isEnabled());
+    QCOMPARE(countValue(array, 3.0), threes);
 
-    // T steps through the counts.
-    const auto compareKey = std::find_if(
-        view->annotateKeys_.begin(), view->annotateKeys_.end(), [](const QAction* action) {
-          return action->shortcut() == QKeySequence(Qt::Key_T);
-        });
-    QVERIFY(compareKey != view->annotateKeys_.end() && !view->splitAction_->isEnabled());
-    (*compareKey)->trigger();
-    QCOMPARE(view->compareCount_, size_t(0));
-    QVERIFY(!tiles[1].shown && view->compareChips_[0]->isHidden());
-    (*compareKey)->trigger();
-    QCOMPARE(view->compareCount_, size_t(1));
-    QVERIFY(tiles[1].shown && tiles[1].field == shown);
-
-    // Leaving shows the field alone again and keeps the maps for the next entry.
-    view->annotateAction_->setChecked(false);
-    QVERIFY(!tiles[1].shown && view->compareChips_[0]->isHidden());
-    QVERIFY(!view->legends_[0]->isHidden() && !(*compareKey)->isEnabled());
-    view->annotateAction_->setChecked(true);
-    QVERIFY(tiles[1].shown && tiles[1].field == shown);
+    QTest::keyRelease(view->vtkWidget_, Qt::Key_A);
+    emit legend->labelChosen(3);
+    QVERIFY(view->annotating() && !view->painting());
+    view->showFields(0, {fieldNamed(*view, "voltage")});
+    QVERIFY(!view->annotating() && !view->brushAction_->isChecked());
   }
 
-  // A shown categorical field is fixed in place, point by point, its categories on the
-  // swatches in order: any values, NaN left unlabeled and written back by Erase.
-  void annotationFixesCategoricalField() {
+  // A shown categorical field is fixed in place, point by point: its labels are the values
+  // it holds, NaN is none of them, and a label typed in is added, recoded or merged.
+  void labelsEditTheShownField() {
     vtkNew<CountingWindow> window;
     auto load = testMeshes(1);
     auto& mesh = load.meshes.meshes.front();
-    vtkNew<vtkFloatArray> sources;
-    sources->SetName("sources");
-    sources->SetNumberOfTuples(mesh->GetNumberOfPoints());
-    for (vtkIdType i = 0; i < sources->GetNumberOfTuples(); ++i) {
-      sources->SetValue(i,
-                        i % 4 == 0 ? std::numeric_limits<float>::quiet_NaN()
-                                   : 100.0F + static_cast<float>(i % 3));
+    vtkNew<vtkFloatArray> values;
+    values->SetName("sources");
+    values->SetNumberOfTuples(mesh->GetNumberOfPoints());
+    for (vtkIdType i = 0; i < values->GetNumberOfTuples(); ++i) {
+      values->SetValue(i,
+                       i % 4 == 0 ? std::numeric_limits<float>::quiet_NaN()
+                                  : 100.0F + static_cast<float>(i % 3));
     }
-    mesh->GetPointData()->AddArray(sources);
+    mesh->GetPointData()->AddArray(values);
     auto view = viewer(window, std::move(load), ViewerOptions{});
     const auto& fields = view->renderer_.panes().front().fields;
-    const auto field = std::find(fields.begin(), fields.end(), fieldNamed(*view, "sources"));
+    const size_t sources = fieldNamed(*view, "sources");
+    const auto field = std::find(fields.begin(), fields.end(), sources);
     QVERIFY(field != fields.end());
-    view->showField(0, static_cast<int>(std::distance(fields.begin(), field)));
-    view->annotateAction_->setChecked(true);
-    // 100 to 102 and the next value, for a category this file lacks.
-    QCOMPARE(view->labelValues_.size(), size_t(5));
-    QCOMPARE(view->labelValues_.back(), 103.0);
-
-    view->paintAtWidgetPos(widgetPointAt(*view, 0.33, 0.27), 3);
-    view->endStroke();
-
-    auto* data = view->renderer_.getPrimaryMesh();
-    QVERIFY(!data->GetCellData()->GetArray("label"));
+    showAt(*view, 0, static_cast<int>(std::distance(fields.begin(), field)));
+    QVERIFY(view->labelsEditable(sources));
+    QVERIFY(!view->labelsEditable(fieldNamed(*view, "voltage")));
+    const auto labels = [&view, sources]() -> const std::vector<Label>& {
+      return view->renderer_.fields()[sources].analysis.labels;
+    };
+    QCOMPARE(labels().size(), size_t(3));
+    vtkDataSet* data = view->renderer_.getPrimaryMesh();
     auto* edited = data->GetPointData()->GetArray("sources");
-    vtkIdType painted = 0;
-    for (vtkIdType i = 0; i < edited->GetNumberOfTuples(); ++i) {
-      painted += edited->GetTuple1(i) == 102.0 && i % 3 != 2 ? 1 : 0;
-    }
-    QVERIFY(painted > 0);
 
-    view->paintAtWidgetPos(widgetPointAt(*view, 0.33, 0.27), 0);
+    // B arms the first label of the field on view, not a new array.
+    view->toggleBrush();
+    QVERIFY(view->annotating() && view->selection_->field == sources &&
+            view->selection_->value == 100.0);
+    QVERIFY(!data->GetCellData()->GetArray("label"));
+
+    // A new label needs a value of its own, is selected, and its first stroke puts it on the mesh.
+    QCOMPARE(view->checkLabel(sources, -1, QStringLiteral("scar")).kind, LabelCheck::Invalid);
+    QCOMPARE(view->checkLabel(sources, -1, QStringLiteral("101")).kind, LabelCheck::Invalid);
+    QCOMPARE(view->checkLabel(sources, -1, QStringLiteral("103 scar")).kind, LabelCheck::Fine);
+    auto* legend = singleLegend(*view, "sources");
+    QVERIFY(legend);
+    QTest::keyClick(view->vtkWidget_, Qt::Key_3);
+    QCOMPARE(view->selection_->value, 102.0);
+    QTest::mouseClick(barButton(view->brushBar_, "Paint"), Qt::LeftButton);
+    QVERIFY(view->painting());
+    clickLabel(legend, -1);
+    auto* editor = legend->labelEditor_;
+    QVERIFY(editor->isVisibleTo(view->vtkWidget_));
+    QTest::keyClicks(editor, "103 scar");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(labels().size(), size_t(4));
+    QVERIFY(labels().back().value == 103.0 && labels().back().name == "scar");
+    QCOMPARE(view->selection_->value, 103.0);
+    QVERIFY(view->annotating() && !view->painting());
+    QTest::mouseClick(view->vtkWidget_,
+                      Qt::LeftButton,
+                      Qt::NoModifier,
+                      widgetPointAt(*view, 0.33, 0.27).toPoint());
+    QCOMPARE(view->undo_.size(), size_t(1));
+    QCOMPARE(countValue(edited, 103.0), vtkIdType(0));
+    QCOMPARE(legend->catEntries_.size(), size_t(5)); // and NaN's row
+    QCOMPARE(legend->catEntries_[3].text(), QStringLiteral("103 scar"));
+    QVERIFY(!legend->catEntries_[3].present);
+    QCOMPARE(legend->selected_, 3);
+    paint(*view);
     view->endStroke();
-    painted = 0;
-    for (vtkIdType i = 0; i < edited->GetNumberOfTuples(); ++i) {
-      painted += edited->GetTuple1(i) == 102.0 && i % 3 != 2 ? 1 : 0;
-    }
-    QCOMPARE(painted, vtkIdType(0));
+    const vtkIdType painted = countValue(edited, 103.0);
+    QVERIFY(painted > 0);
+    QVERIFY(legend->catEntries_[3].present);
+
+    // A value in use merges, as one step to undo, and says so first.
+    const LabelCheck merge = view->checkLabel(sources, 3, QStringLiteral("100"));
+    QCOMPARE(merge.kind, LabelCheck::Merges);
+    QCOMPARE(merge.hint, QStringLiteral("100 is in use. ↵ merges scar into it."));
+    const vtkIdType hundreds = countValue(edited, 100.0);
+    view->typeLabel(sources, 3, QStringLiteral("100"));
+    QCOMPARE(labels().size(), size_t(3));
+    QCOMPARE(countValue(edited, 100.0), hundreds + painted);
+    QVERIFY(view->selection_->value == 100.0);
+    QCOMPARE(view->notice_->text(), QStringLiteral("scar merged into 100"));
+    view->undoLabels();
+    QCOMPARE(countValue(edited, 103.0), painted);
+    QCOMPARE(labels().size(), size_t(4));
+
+    // A free value recodes, and an ascending list stays ascending.
+    QCOMPARE(view->checkLabel(sources, 3, QStringLiteral("7 scar")).hint,
+             QStringLiteral("%1 points become 7.").arg(painted));
+    view->typeLabel(sources, 3, QStringLiteral("7 scar"));
+    QCOMPARE(countValue(edited, 7.0), painted);
+    QVERIFY(labels().front().value == 7.0 && labels().front().name == "scar");
+    QTest::keyClick(view->vtkWidget_, Qt::Key_7);
+    QCOMPARE(view->selection_->value, 7.0);
+    QTest::keyClick(view->vtkWidget_, Qt::Key_1);
+    QCOMPARE(view->selection_->value, 100.0);
+    // A name alone changes no value.
+    view->typeLabel(sources, 0, QStringLiteral("7 fibrosis"));
+    QVERIFY(labels().front().name == "fibrosis");
+    QCOMPARE(countValue(edited, 7.0), painted);
+
+    view->undoLabels(); // the name
+    view->undoLabels(); // the value
+    view->undoLabels(); // the stroke
+    QCOMPARE(countValue(edited, 103.0), vtkIdType(0));
+    QCOMPARE(labels().size(), size_t(4));
+
+    // A label leaves the list only when the mesh holds none of it.
+    view->removeLabel(sources, 100.0);
+    QCOMPARE(labels().size(), size_t(4));
+    view->removeLabel(sources, 103.0);
+    QCOMPARE(labels().size(), size_t(3));
+    QCOMPARE(view->notice_->text(), QStringLiteral("scar removed"));
+
+    // A row dragged to another place reorders the list and nothing on the mesh.
+    emit legend->labelMoved(2, 0);
+    QVERIFY(labels()[0].value == 102.0 && labels()[1].value == 100.0);
+    QCOMPARE(legend->catEntries_[0].value, QStringLiteral("102"));
+    QVERIFY(view->isWindowModified());
   }
 
   void hiddenPinVisibility() {
@@ -1063,7 +1732,7 @@ private slots:
     QVERIFY(view->pin_);
     QVERIFY(!view->renderer_.probeAgain(*pin));
     QVERIFY(view->probeCards_.front()->isHidden());
-    view->showField(0, 1);
+    showAt(*view, 0, 1);
     view->showFrame(1);
     QCOMPARE(view->currentPlaybackStep_, 1);
     QVERIFY(!view->renderer_.probeAgain(*pin));
@@ -1121,11 +1790,12 @@ private slots:
     }
     shifted->GetPoints()->Modified();
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.mode = split ? PaneMode::Split : PaneMode::Single;
-    auto view = viewer(window, std::move(load), options);
+    auto view = viewer(window, std::move(load), ViewerOptions{});
     // Every file shows voltage, or a tile for each of its two fields.
-    view->showField(0, 0);
+    showAt(*view, 0, 0);
+    if (split) {
+      showEveryField(*view);
+    }
     const double scale = view->vtkWidget_->devicePixelRatioF();
     const QPointF point = widgetPointAt(*view, 0.331, 0.271);
     const int beforeHover = window->renders;
@@ -1217,9 +1887,10 @@ private slots:
   void unpinInteractions() {
     QFETCH(bool, split);
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.mode = split ? PaneMode::Split : PaneMode::Single;
-    auto view = viewer(window, testMeshes(1), options);
+    auto view = viewer(window, testMeshes(1), ViewerOptions{});
+    if (split) {
+      showEveryField(*view);
+    }
     view->probeAction_->setChecked(true);
     const QPointF point = widgetPointAt(*view, 0.331, 0.271);
     view->pinProbe(point);
@@ -1272,7 +1943,7 @@ private slots:
     const auto& fields = view->renderer_.panes().front().fields;
     const auto field = std::find(fields.begin(), fields.end(), fieldNamed(*view, "voltage"));
     QVERIFY(field != fields.end());
-    view->showField(0, static_cast<int>(std::distance(fields.begin(), field)));
+    showAt(*view, 0, static_cast<int>(std::distance(fields.begin(), field)));
     QCOMPARE(legendsOf(*view, "voltage").size(), size_t(2));
     view->pinProbe(widgetPointAt(*view, 0.331, 0.271));
     QVERIFY(view->pin_);
@@ -1332,7 +2003,9 @@ private slots:
     const int category = static_cast<int>(matches.front().value);
     const QColor color(Qt::magenta);
     const int before = window->renders;
-    emit legendsOf(*view, "regions").back()->categoryColorChanged(category, color);
+    const auto regions = legendsOf(*view, "regions");
+    QCOMPARE(regions.size(), size_t(2));
+    emit regions.back()->categoryColorChanged(category, color);
     QCOMPARE(window->renders - before, 1);
     QTRY_VERIFY(swatch->styleSheet().contains(color.name()));
     for (auto* card : view->probeCards_) {
@@ -1340,14 +2013,80 @@ private slots:
       QVERIFY(other);
       QVERIFY(other->styleSheet().contains(color.name()));
     }
-    // The pin follows its mesh into the tiles of a split pane and back.
-    view->setPaneSplit(0, true);
-    QTRY_COMPARE(visibleMarkers(), 3);
-    view->setPaneSplit(0, false);
+    // The pin follows its mesh into every tile of both files and back.
+    showEveryField(*view);
+    QTRY_COMPARE(visibleMarkers(), 4);
+    showAt(*view, 0, 0);
     QTRY_COMPARE(visibleMarkers(), 2);
   }
 
-  // Two files with different fields: each pane pages its own, in its own mode.
+  // The field list's boxes add and take off tiles while it stays open, and a name shows
+  // that field alone. A legend's button takes its tile off, and a legend dropped on
+  // another tile trades places with it.
+  void fieldListChoosesTiles() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), ViewerOptions{});
+    const Pane& pane = view->renderer_.panes().front();
+    const size_t regions = fieldNamed(*view, "regions");
+    const size_t voltage = fieldNamed(*view, "voltage");
+    const auto* title = view->paneUi_[0].pager->findChild<QLabel*>("scalarPagerTitle");
+    QVERIFY(title);
+    view->showFields(0, {regions});
+    QCOMPARE(title->text(), QStringLiteral("regions"));
+
+    // The list opens on regions; Shift+Return on voltage adds its tile.
+    QVERIFY(view->fieldsAction_->shortcut() == QKeySequence(Qt::Key_F));
+    view->fieldsAction_->trigger();
+    QVERIFY(menuRows(view.get()));
+    QWidget* keys = menuRows(view.get())->parentWidget()->focusProxy();
+    QCOMPARE(menuRows(view.get())->currentItem()->text(), QStringLiteral("regions"));
+    QTest::keyClick(keys, Qt::Key_Down);
+    QTest::keyClick(keys, Qt::Key_Return, Qt::ShiftModifier);
+    QCOMPARE(pane.shown, (std::vector<size_t>{regions, voltage}));
+    QVERIFY(menuRows(view.get()));
+    QCOMPARE(title->text(), QStringLiteral("2 fields of 2"));
+    QVERIFY(!view->colorAction_->isEnabled());
+    // Several fields are a set: Space keeps them.
+    view->stepPane(0, 1);
+    QCOMPARE(pane.shown.size(), size_t(2));
+    // Again takes the tile off; Return shows the field alone and closes the list.
+    QTest::keyClick(keys, Qt::Key_Return, Qt::ShiftModifier);
+    QCOMPARE(pane.shown, std::vector<size_t>{regions});
+    QTest::keyClick(keys, Qt::Key_Return);
+    QCOMPARE(pane.shown, std::vector<size_t>{voltage});
+    QVERIFY(!menuRows(view.get()));
+    QVERIFY(view->colorAction_->isEnabled());
+
+    // A search that leaves both offers them together.
+    view->openFieldList(0);
+    QTest::keyClicks(menuRows(view.get())->parentWidget()->focusProxy(), QStringLiteral("o"));
+    QVERIFY(chooseMenuRow(view.get(), QStringLiteral("Show only these 2")));
+    QCOMPARE(pane.shown, (std::vector<size_t>{regions, voltage}));
+
+    // The second legend dropped on the first tile; one dropped on its own tile stays.
+    const auto drop = [&view](size_t legend, size_t onTile) {
+      emit view->legends_[legend]->droppedAt(
+          view->vtkWidget_->mapToGlobal(view->legends_[onTile]->geometry().center()));
+    };
+    QVERIFY(!view->legends_[0]->isHidden() && !view->legends_[1]->isHidden());
+    drop(1, 0);
+    QCOMPARE(pane.shown, (std::vector<size_t>{voltage, regions}));
+    drop(0, 0);
+    QCOMPARE(pane.shown, (std::vector<size_t>{voltage, regions}));
+    auto* remove = view->legends_[0]->findChild<QToolButton*>("legendRemove");
+    QVERIFY(remove && !remove->isHidden());
+    remove->click();
+    QCOMPARE(pane.shown, std::vector<size_t>{regions});
+    QVERIFY(remove->isHidden());
+    // Space steps a lone field on, through plain geometry.
+    view->stepPane(0, 1);
+    QCOMPARE(pane.shown, std::vector<size_t>{voltage});
+    view->stepPane(0, 1);
+    QVERIFY(pane.shown.empty());
+    QCOMPARE(title->text(), QStringLiteral("Geometry"));
+  }
+
+  // Two files with different fields: each pane shows its own.
   void panesShowTheirOwnFields() {
     vtkNew<CountingWindow> window;
     auto load = testMeshes(2);
@@ -1384,41 +2123,39 @@ private slots:
     QVERIFY(view->colorAction_->isEnabled());
     QCOMPARE(view->colorField(), std::optional<size_t>(fieldNamed(*view, "regions")));
 
-    // A right click on the left mesh offers its view; splitting it leaves the right pane single.
+    // A right click on the left mesh offers its fields and the link.
     const QRect left = view->paneUi_[0].label->geometry();
     QTest::mouseClick(view->vtkWidget_, Qt::RightButton, Qt::NoModifier, left.center());
-    QVERIFY(menuTexts(view.get()).contains(view->splitAction_->text()));
+    QVERIFY(menuTexts(view.get()).contains(QStringLiteral("Choose fields…")));
     QVERIFY(menuTexts(view.get()).contains(view->linkAction_->text()));
     QCOMPARE(view->activePane_, size_t(0));
-    QVERIFY(!view->splitAction_->isChecked());
     view->menu_->dismiss();
-    view->splitAction_->trigger();
-    QCOMPARE(panes[0].mode, PaneMode::Split);
-    QCOMPARE(panes[1].mode, PaneMode::Single);
-    QVERIFY(view->splitAction_->isChecked());
-    QVERIFY(!view->colorAction_->isEnabled());
-    QCOMPARE(title(1), QStringLiteral("regions"));
-    // The split pane's tiles end above its pager; the single pane's legend stays in its pane.
-    const QRect pager = view->paneUi_[0].pager->geometry();
-    const QRect legend = view->legends_[panes[0].firstTile]->geometry();
-    QVERIFY(left.contains(pager));
-    QVERIFY(legend.bottom() < pager.top());
-    QVERIFY(view->paneUi_[1].label->geometry().contains(
-        view->legends_[panes[1].firstTile]->geometry()));
 
-    // Back on the right pane, the same key acts on it.
-    view->setActivePane(1);
-    QVERIFY(!view->splitAction_->isChecked());
+    // Every field of the right file leaves the left pane on its one.
+    view->showFields(1, panes[1].fields);
+    QCOMPARE(panes[1].shown.size(), size_t(3));
+    QCOMPARE(panes[0].shown.size(), size_t(1));
+    QCOMPARE(view->activePane_, size_t(1));
+    QVERIFY(!view->colorAction_->isEnabled());
+    QCOMPARE(title(0), QStringLiteral("voltage"));
+    // Its tiles end above its pager; the left pane's legend stays in its pane.
+    const QRect pager = view->paneUi_[1].pager->geometry();
+    QVERIFY(view->paneUi_[1].label->geometry().contains(pager));
+    for (size_t tile = panes[1].firstTile; tile < panes[1].firstTile + 3; ++tile) {
+      QVERIFY(!view->legends_[tile]->isHidden());
+      QVERIFY(view->legends_[tile]->geometry().bottom() < pager.top());
+    }
+    QVERIFY(left.contains(view->legends_[panes[0].firstTile]->geometry()));
+
+    // Back on the left pane, the Color tool has its one field.
+    view->setActivePane(0);
     QVERIFY(view->colorAction_->isEnabled());
-    emit view->paneUi_[0].pager->splitRequested(false);
-    QCOMPARE(panes[0].mode, PaneMode::Single);
-    QCOMPARE(view->activePane_, size_t(0));
 
     // Linked, a field both files have shows in both.
     view->linkAction_->setChecked(true);
     const auto& fields = panes[1].fields;
     const auto voltage = std::find(fields.begin(), fields.end(), fieldNamed(*view, "voltage"));
-    view->showField(1, static_cast<int>(std::distance(fields.begin(), voltage)));
+    showAt(*view, 1, static_cast<int>(std::distance(fields.begin(), voltage)));
     QCOMPARE(title(0), QStringLiteral("voltage"));
     QCOMPARE(title(1), QStringLiteral("voltage"));
   }
@@ -1443,16 +2180,6 @@ private slots:
         QTRY_VERIFY(ui.pager->rect().contains(button->geometry()));
       }
     }
-    auto* rightPager = view->paneUi_[1].pager;
-    const auto buttons =
-        rightPager->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly);
-    const auto split = std::find_if(buttons.begin(), buttons.end(), [](const QToolButton* button) {
-      return button->accessibleName() == QStringLiteral("Split view");
-    });
-    QVERIFY(split != buttons.end());
-    QTest::mouseClick(*split, Qt::LeftButton);
-    QCOMPARE(view->renderer_.panes()[1].mode, PaneMode::Split);
-    QCOMPARE(view->renderer_.panes()[0].mode, PaneMode::Single);
   }
 
   // A time series beside a static file: the bar spans the window under both panes, each
@@ -1471,24 +2198,24 @@ private slots:
       QVERIFY(ui.pager->geometry().bottom() < view->playbackBar_->geometry().top());
     }
     QCOMPARE(view->streamed_, std::vector<std::string>{"regions"});
-    view->showField(0, 1);
+    showAt(*view, 0, 1);
     QCOMPARE(view->streamed_, std::vector<std::string>{"voltage"});
     QVERIFY(view->renderer_.context.actors.front()->GetMapper()->GetScalarVisibility());
     // The series' range covers its sampled frames; the static file's field keeps its own.
     QCOMPARE(view->renderer_.fields()[fieldNamed(*view, "voltage")].globalRange[1], 962.0);
-    view->setPaneSplit(0, true);
+    view->showFields(0, view->renderer_.panes()[0].fields);
     QCOMPARE(view->streamed_, (std::vector<std::string>{"regions", "voltage"}));
     view->stepPane(1, 1);
     QCOMPARE(view->streamed_, (std::vector<std::string>{"regions", "voltage"}));
 
     // A pin on the series traces the field of its tile.
-    view->setPaneSplit(0, false);
+    showAt(*view, 0, 0);
     view->pinProbe(widgetPointAt(*view, 0.331, 0.271));
     QVERIFY(view->pin_);
     QCOMPARE(view->traced_, std::optional<size_t>(fieldNamed(*view, "regions")));
-    view->showField(0, 1);
+    showAt(*view, 0, 1);
     QCOMPARE(view->traced_, std::optional<size_t>(fieldNamed(*view, "voltage")));
-    view->showField(0, -1);
+    showAt(*view, 0, -1);
     QVERIFY(!view->traced_);
   }
 
@@ -1500,7 +2227,7 @@ private slots:
     values->Modified();
     load.temporal = std::make_shared<TestTemporalSource>(load.meshes.meshes.front());
     auto view = viewer(window, std::move(load), ViewerOptions{});
-    view->showField(0, 1);
+    showAt(*view, 0, 1);
 
     const auto& field = view->renderer_.fields()[fieldNamed(*view, "voltage")];
     QCOMPARE(field.globalRange[0], -5.0);
@@ -1526,7 +2253,7 @@ private slots:
     view->showFrame(1);
 
     for (const int position : {1, 0, 1}) {
-      view->showField(0, position);
+      showAt(*view, 0, position);
       auto* mapper = view->renderer_.context.actors.front()->GetMapper();
       QVERIFY(mapper->GetScalarVisibility());
       const char* name = position == 1 ? "voltage" : "regions";
@@ -1598,13 +2325,10 @@ private slots:
   void categoricalNaNColors_data() {
     QTest::addColumn<bool>("split");
     QTest::addColumn<bool>("cells");
-    QTest::addColumn<bool>("common");
     for (const bool split : {false, true}) {
       for (const bool cells : {false, true}) {
-        for (const bool common : {false, true}) {
-          const auto name = QStringLiteral("%1-%2-%3").arg(split).arg(cells).arg(common);
-          QTest::newRow(qPrintable(name)) << split << cells << common;
-        }
+        const auto name = QStringLiteral("%1-%2").arg(split).arg(cells);
+        QTest::newRow(qPrintable(name)) << split << cells;
       }
     }
   }
@@ -1612,7 +2336,6 @@ private slots:
   void categoricalNaNColors() {
     QFETCH(bool, split);
     QFETCH(bool, cells);
-    QFETCH(bool, common);
     vtkNew<CountingWindow> window;
     auto load = testMeshes(2, 3);
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -1634,15 +2357,15 @@ private slots:
         attributes->AddArray(field);
       }
     }
-    ViewerOptions options;
-    options.mode = split ? PaneMode::Split : PaneMode::Single;
-    options.commonCatLut = common;
-    auto view = viewer(window, std::move(load), options);
+    auto view = viewer(window, std::move(load), ViewerOptions{});
+    if (split) {
+      showEveryField(*view);
+    }
     // Both files show af_sources, beside a tile for finite when split.
     const std::vector<ColorBarWidget*> bars = legendsOf(*view, "af_sources");
     QCOMPARE(bars.size(), size_t(2));
-    QVERIFY(view->renderer_.fields()[fieldNamed(*view, "af_sources")].analysis.hasNaN);
-    QVERIFY(!view->renderer_.fields()[fieldNamed(*view, "finite")].analysis.hasNaN);
+    QVERIFY(view->renderer_.fields()[fieldNamed(*view, "af_sources")].analysis.hasNaN());
+    QVERIFY(!view->renderer_.fields()[fieldNamed(*view, "finite")].analysis.hasNaN());
     const std::vector<ColorBarWidget*> finite = legendsOf(*view, "finite");
     QCOMPARE(finite.size(), split ? size_t(2) : size_t(0));
     for (auto* bar : finite) {
@@ -1651,7 +2374,7 @@ private slots:
     for (auto* bar : bars) {
       QVERIFY(bar);
       QCOMPARE(bar->catEntries_.size(), size_t(3));
-      QCOMPARE(bar->catEntries_.back().first, QStringLiteral("NaN / No value"));
+      QCOMPARE(bar->catEntries_.back().text(), QStringLiteral("NaN / No value"));
       QVERIFY(bar->subtitle_.contains(QStringLiteral("2 categories")));
     }
     const auto original = bars.front()->catEntries_;
@@ -1660,9 +2383,9 @@ private slots:
     emit bars.front()->categoryColorChanged(2, QColor(Qt::magenta));
     QCOMPARE(window->renders - before, 1);
     for (auto* bar : bars) {
-      QCOMPARE(bar->catEntries_[0], original[0]);
-      QCOMPARE(bar->catEntries_[1], original[1]);
-      QCOMPARE(bar->catEntries_[2].second, QColor(Qt::magenta));
+      QCOMPARE(bar->catEntries_[0].color, original[0].color);
+      QCOMPARE(bar->catEntries_[1].color, original[1].color);
+      QCOMPARE(bar->catEntries_[2].color, QColor(Qt::magenta));
     }
     if (!split) {
       QAbstractButton* missing = nullptr;
@@ -1674,32 +2397,30 @@ private slots:
       }
       QVERIFY(missing);
       QCOMPARE(missing->accessibleName(), QStringLiteral("Color of NaN / No value"));
-      view->showField(0, 1);
+      showAt(*view, 0, 1);
       QCOMPARE(bars.front()->catEntries_.size(), size_t(2));
-      view->showField(0, 0);
-      QCOMPARE(bars.front()->catEntries_.back().second, QColor(Qt::magenta));
+      showAt(*view, 0, 0);
+      QCOMPARE(bars.front()->catEntries_.back().color, QColor(Qt::magenta));
       before = window->renders;
       emit view->colorPanel_->categoryColorChanged(2, QColor(Qt::cyan));
       QCOMPARE(window->renders - before, 1);
-      QCOMPARE(bars.front()->catEntries_.back().second, QColor(Qt::cyan));
+      QCOMPARE(bars.front()->catEntries_.back().color, QColor(Qt::cyan));
     }
     emit bars.front()->paletteChosen(QStringLiteral("okabe-ito"));
     const auto expected = split ? QColor(Qt::magenta) : QColor(Qt::cyan);
     for (auto* bar : bars) {
-      QCOMPARE(bar->catEntries_.back().second, expected);
+      QCOMPARE(bar->catEntries_.back().color, expected);
     }
 
     emit bars.front()->categoryColorChanged(2, std::nullopt);
     for (auto* bar : bars) {
-      QCOMPARE(bar->catEntries_.back().second, original.back().second);
+      QCOMPARE(bar->catEntries_.back().color, original.back().color);
     }
   }
 
   // A field's range and colors change in every pane that shows it.
   void sharedFieldUpdates() {
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.mode = PaneMode::Split;
     auto load = testMeshes(3);
     for (auto& mesh : load.meshes.meshes) {
       auto* values = vtkFloatArray::SafeDownCast(mesh->GetPointData()->GetArray("voltage"));
@@ -1707,7 +2428,8 @@ private slots:
       values->SetValue(0, 0.006F);
       values->Modified();
     }
-    auto view = viewer(window, std::move(load), options);
+    auto view = viewer(window, std::move(load), ViewerOptions{});
+    showEveryField(*view);
     const std::vector<ColorBarWidget*> voltage = legendsOf(*view, "voltage");
     const std::vector<ColorBarWidget*> regions = legendsOf(*view, "regions");
     QCOMPARE(voltage.size(), size_t(3));
@@ -1773,7 +2495,7 @@ private slots:
     emit regions.front()->categoryColorChanged(19, QColor(Qt::magenta));
     QCOMPARE(window->renders - before, 1);
     for (auto* legend : regions) {
-      QCOMPARE(legend->catEntries_[19].second, QColor(Qt::magenta));
+      QCOMPARE(legend->catEntries_[19].color, QColor(Qt::magenta));
     }
     QVERIFY(!view->renderer_.setPartsVisible({{0, false}, {999, false}}));
     QVERIFY(view->renderer_.context.actors.front()->GetVisibility());
@@ -1784,9 +2506,8 @@ private slots:
     vtkNew<CountingWindow> window;
     auto load = testMeshes(2);
     load.meshes.meshes.front()->GetPointData()->RemoveArray("voltage");
-    ViewerOptions options;
-    options.mode = PaneMode::Split;
-    auto view = viewer(window, std::move(load), options);
+    auto view = viewer(window, std::move(load), ViewerOptions{});
+    showEveryField(*view);
     const size_t voltage = fieldNamed(*view, "voltage");
     const auto& panes = view->renderer_.panes();
     QCOMPARE(panes[0].fields.size(), size_t(1));
@@ -1803,9 +2524,8 @@ private slots:
 
   void overflowCategoryEditing() {
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.mode = PaneMode::Split;
-    auto view = viewer(window, testMeshes(2), options);
+    auto view = viewer(window, testMeshes(2), ViewerOptions{});
+    showEveryField(*view);
     const std::vector<ColorBarWidget*> regions = legendsOf(*view, "regions");
     QCOMPARE(regions.size(), size_t(2));
     ColorBarWidget* bar = regions.front();
@@ -1815,16 +2535,18 @@ private slots:
     const int entry = static_cast<int>(layout.entries.size()) - 1;
     QVERIFY(layout.entries.back().isEmpty());
     QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, layout.more.center().toPoint());
-    QVERIFY(chooseMenuRow(bar, bar->catEntries_[static_cast<size_t>(entry)].first));
+    QVERIFY(chooseMenuRow(bar, bar->catEntries_[static_cast<size_t>(entry)].text()));
     QVERIFY(menuRows(bar));
     for (auto* swatch : view->menu_->findChildren<QToolButton*>()) {
       if (swatch->toolTip() == QStringLiteral("#ff00ff")) {
         swatch->click();
       }
     }
-    QCOMPARE(bar->catEntries_[static_cast<size_t>(entry)].second, QColor(Qt::magenta));
-    QCOMPARE(regions.back()->catEntries_[static_cast<size_t>(entry)].second, QColor(Qt::magenta));
-    QVERIFY(legendsOf(*view, "voltage").front()->catEntries_.empty());
+    QCOMPARE(bar->catEntries_[static_cast<size_t>(entry)].color, QColor(Qt::magenta));
+    QCOMPARE(regions.back()->catEntries_[static_cast<size_t>(entry)].color, QColor(Qt::magenta));
+    const auto voltage = legendsOf(*view, "voltage");
+    QCOMPARE(voltage.size(), size_t(2));
+    QVERIFY(voltage.front()->catEntries_.empty());
   }
   void benchmarkSplitSetup_data() {
     QTest::addColumn<int>("files");
@@ -1845,8 +2567,6 @@ private slots:
     vtkNew<CountingWindow> window;
     window->SetSize(1200, 800);
     const auto load = testMeshes(files, side);
-    ViewerOptions options;
-    options.mode = PaneMode::Split;
     QBENCHMARK {
       // Each opened file starts without cached VTK scalar ranges.
       for (const auto& mesh : load.meshes.meshes) {
@@ -1855,7 +2575,8 @@ private slots:
           data->GetArray(i)->Modified();
         }
       }
-      ViewerWindow view(load, options, window, nullptr);
+      ViewerWindow view(load, ViewerOptions{}, window, nullptr);
+      showEveryField(view);
     }
   }
 
@@ -1865,13 +2586,8 @@ private slots:
       return;
     }
     vtkNew<CountingWindow> window;
-    ViewerOptions options;
-    options.mode = PaneMode::Split;
-    auto view = viewer(window, testMeshes(8), options);
-    const auto& fields = view->renderer_.panes().front().fields;
-    const auto voltage = std::find(fields.begin(), fields.end(), fieldNamed(*view, "voltage"));
-    QVERIFY(voltage != fields.end());
-    view->showField(0, static_cast<int>(std::distance(fields.begin(), voltage)));
+    auto view = viewer(window, testMeshes(8), ViewerOptions{});
+    showEveryField(*view);
     const auto legends = legendsOf(*view, "voltage");
     QCOMPARE(legends.size(), size_t(8));
     ColorBarWidget* legend = legends.front();

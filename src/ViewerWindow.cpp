@@ -1,10 +1,9 @@
 #include "ViewerWindow.h"
 
+#include "BrushBar.h"
 #include "ColorBarWidget.h"
 #include "ColorPanel.h"
 #include "CommandPalette.h"
-#include "FacetPages.h"
-#include "FieldChip.h"
 #include "KeyHints.h"
 #include "LayersPanel.h"
 #include "LucideIcon.h"
@@ -116,21 +115,18 @@ QRect railGeometry(const QWidget* viewport, const QWidget* rail, const QWidget* 
   return QRect(QPoint(kOverlayMargin, y), size);
 }
 
-// Where a panel width wide may go beside the rail: inside the viewport's margins,
-// below any top bar and above any bottom bar it would otherwise cover.
+// Where a panel width wide may go beside the rail: inside the viewport's margins and
+// above any bottom bar it would otherwise cover.
 QRect railPanelArea(const QWidget* viewport,
                     const QRect& rail,
                     int width,
-                    std::initializer_list<const QWidget*> barsAbove,
+                    const QWidget* barAbove,
                     const std::vector<const QWidget*>& barsBelow) {
   const int left = rail.right() + 1 + kRailPanelGap;
   const QRect column(left, 0, width, viewport->height());
-  int top = kOverlayMargin;
-  for (const QWidget* bar : barsAbove) {
-    if (bar && !bar->isHidden() && bar->geometry().intersects(column)) {
-      top = std::max(top, bar->geometry().bottom() + 1 + kOverlayGap);
-    }
-  }
+  const int top = barAbove && !barAbove->isHidden() && barAbove->geometry().intersects(column)
+                      ? barAbove->geometry().bottom() + 1 + kOverlayGap
+                      : kOverlayMargin;
   int bottom = viewport->height() - kOverlayMargin;
   for (const QWidget* bar : barsBelow) {
     if (bar && !bar->isHidden() && bar->geometry().intersects(column)) {
@@ -168,8 +164,8 @@ QRect viewportRect(const QWidget* view, const double viewport[4]) {
 // A tile's legend in its bottom-right corner, lifted above its pane's pager where that
 // would cover it. A whole pane large enough takes the full card; any other tile the form
 // its size calls for.
-QRect legendGeometry(const QRect& tile, ColorBarWidget* legend, PaneMode mode, const QRect& pager) {
-  const bool full = mode == PaneMode::Single && legendFormFor(tile.size()) == LegendForm::Full;
+QRect legendGeometry(const QRect& tile, ColorBarWidget* legend, bool whole, const QRect& pager) {
+  const bool full = whole && legendFormFor(tile.size()) == LegendForm::Full;
   const int margin = full ? kOverlayMargin : kFacetLegendMargin;
   QSize size;
   if (full) {
@@ -184,36 +180,22 @@ QRect legendGeometry(const QRect& tile, ColorBarWidget* legend, PaneMode mode, c
   if (pager.isValid() && pager.intersects(QRect(x, tile.top(), size.width(), tile.height()))) {
     bottom = std::min(bottom, pager.top() - kOverlayGap);
   }
-  if (full) {
-    size.setHeight(std::min(
-        size.height(), std::max(legend->minimumSizeHint().height(), bottom - tile.top() - margin)));
-  }
+  size.setHeight(std::min(
+      size.height(), std::max(legend->minimumSizeHint().height(), bottom - tile.top() - margin)));
   return {x, bottom - size.height(), size.width(), size.height()};
 }
 
-// Bottom center, above whichever of barsBelow are showing.
-QRect bottomCenterGeometry(const QWidget* viewport,
-                           const QWidget* widget,
-                           std::initializer_list<const QWidget*> barsBelow) {
-  int bottom = viewport->height() - kOverlayMargin;
-  for (const QWidget* bar : barsBelow) {
-    if (bar && !bar->isHidden()) {
-      bottom = std::min(bottom, bar->geometry().top() - kOverlayGap);
-    }
-  }
-  const QSize size = widget->sizeHint();
-  const int x = std::max(kOverlayMargin, (viewport->width() - size.width()) / 2);
-  const int y = std::max(kOverlayMargin, bottom - size.height());
-  return QRect(QPoint(x, y), size);
-}
-
-std::vector<vtkDataSet*> rawPointers(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes) {
-  std::vector<vtkDataSet*> pointers;
-  pointers.reserve(meshes.size());
-  std::transform(meshes.begin(), meshes.end(), std::back_inserter(pointers), [](const auto& m) {
-    return m.GetPointer();
-  });
-  return pointers;
+MenuItem actionItem(QAction* action, const QString& group = {}) {
+  SearchItem row;
+  row.text = action->text();
+  row.shortcut = action->shortcut().toString(QKeySequence::NativeText);
+  row.current = action->isChecked();
+  row.group = group;
+  row.icon = action->icon();
+  row.enabled = action->isEnabled();
+  if (!row.enabled)
+    row.toolTip = action->toolTip();
+  return {row, [action]() { action->trigger(); }};
 }
 
 QString scalarTitle(const ScalarField& field) {
@@ -224,8 +206,7 @@ QString scalarTitle(const ScalarField& field) {
   return title;
 }
 
-// Small circle cursor for paint mode. ponytail: fixed size, not mapped to the
-// ring-based brush (rings aren't pixels); it just signals "brush, not camera".
+// The surface preview shows brush size. The cursor only distinguishes it from the camera.
 QCursor makeBrushCursor() {
   constexpr int kSize = 20;
   QPixmap pix(kSize, kSize);
@@ -239,31 +220,62 @@ QCursor makeBrushCursor() {
   return QCursor(pix, kSize / 2, kSize / 2);
 }
 
-// Legend rows for a categorical scalar: analysis unique values + LUT colors,
-// in ascending value order, then NaN if present (see categoryValue).
-std::vector<std::pair<QString, QColor>> categoricalEntries(vtkLookupTable* lut,
-                                                           const ScalarAnalysis& analysis) {
-  std::vector<std::pair<QString, QColor>> entries;
+// Legend rows for a categorical field: its labels in their order with the LUT's colors,
+// then NaN if present (see categoryValue).
+std::vector<LegendEntry> categoricalEntries(vtkLookupTable* lut, const ScalarAnalysis& analysis) {
+  std::vector<LegendEntry> entries;
   if (!lut) {
     return entries;
   }
-  entries.reserve(analysis.uniqueValues.size() + (analysis.hasNaN ? 1 : 0));
-  for (const double value : analysis.uniqueValues) {
-    const vtkIdType row = lut->GetAnnotatedValueIndex(value);
+  entries.reserve(analysis.labels.size() + (analysis.hasNaN() ? 1 : 0));
+  for (const Label& label : analysis.labels) {
+    const vtkIdType row = lut->GetAnnotatedValueIndex(label.value);
     if (row < 0 || row >= lut->GetNumberOfTableValues()) {
       return entries;
     }
     double rgba[4];
     lut->GetTableValue(row, rgba);
-    entries.push_back({QString::fromStdString(lut->GetAnnotation(row)),
-                       overlay::toQColor({rgba[0], rgba[1], rgba[2]})});
+    entries.push_back({QString::fromStdString(analysis.displayValue(label.value)),
+                       overlay::toQColor({rgba[0], rgba[1], rgba[2]}),
+                       QString::fromStdString(label.name),
+                       analysis.usage.count(label.value) > 0});
+    if (label.name.empty()) {
+      const auto& annotation = lut->GetAnnotation(row);
+      if (!annotation.empty() && annotation.front() == '#')
+        entries.back().alias = QString::fromStdString(annotation);
+    }
   }
-  if (analysis.hasNaN) {
+  if (analysis.hasNaN()) {
     const double* rgba = lut->GetNanColor();
-    entries.push_back(
-        {QStringLiteral("NaN / No value"), overlay::toQColor({rgba[0], rgba[1], rgba[2]})});
+    entries.push_back({QString(),
+                       overlay::toQColor({rgba[0], rgba[1], rgba[2]}),
+                       QStringLiteral("NaN / No value")});
   }
   return entries;
+}
+
+// Digits select their own values even after reordering. Give spare keys to other
+// labels in legend order, leaving 0 and the NaN row out of the shortcuts.
+void assignShortcuts(std::vector<LegendEntry>& entries, const std::vector<Label>& labels) {
+  std::array<bool, 10> used{};
+  const auto count = std::min(entries.size(), labels.size());
+  for (size_t i = 0; i < count; ++i) {
+    const double value = labels[i].value;
+    if (value >= 1 && value <= 9 && value == std::trunc(value)) {
+      entries[i].shortcut = static_cast<int>(value);
+      used[static_cast<size_t>(value)] = true;
+    }
+  }
+  size_t digit = 1;
+  for (size_t i = 0; i < count; ++i) {
+    if (entries[i].shortcut || labels[i].value == 0)
+      continue;
+    while (digit < used.size() && used[digit])
+      ++digit;
+    if (digit == used.size())
+      break;
+    entries[i].shortcut = static_cast<int>(digit++);
+  }
 }
 
 // The palettes a categorical field can take, each with the colors of the field's first
@@ -273,17 +285,17 @@ std::vector<PaletteOption> paletteOptions(const ScalarAnalysis& analysis) {
   const auto strip = [&analysis](const CategoryColoring& coloring) {
     std::vector<QColor> colors;
     size_t rank = 0;
-    for (auto value = analysis.uniqueValues.begin();
-         value != analysis.uniqueValues.end() && rank < kStrip;
+    for (auto value = analysis.usage.begin(); value != analysis.usage.end() && rank < kStrip;
          ++value, ++rank) {
       colors.push_back(
-          overlay::toQColor(categoryColor(coloring, analysis.fileColors, *value, rank)));
+          overlay::toQColor(categoryColor(coloring, analysis.fileColors, value->first, rank)));
     }
     return colors;
   };
   std::vector<PaletteOption> options;
   for (const CategoryPalette& palette : categoryPalettes()) {
     CategoryColoring coloring;
+    coloring.commonValues = analysis.coloring.commonValues;
     coloring.palette = &palette;
     const bool fromFile = &palette == &categoryPalettes().front() && !analysis.fileColors.empty();
     options.push_back(
@@ -311,13 +323,23 @@ QString paletteId(const CategoryColoring& coloring) {
 
 // The category value shown at categoricalEntries()[entry].
 std::optional<double> categoryValue(const ScalarAnalysis& analysis, int entry) {
-  if (analysis.hasNaN && entry >= 0 && static_cast<size_t>(entry) == analysis.uniqueValues.size()) {
+  if (analysis.hasNaN() && entry >= 0 && static_cast<size_t>(entry) == analysis.labels.size()) {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  if (entry < 0 || static_cast<size_t>(entry) >= analysis.uniqueValues.size()) {
+  if (entry < 0 || static_cast<size_t>(entry) >= analysis.labels.size()) {
     return std::nullopt;
   }
-  return *std::next(analysis.uniqueValues.begin(), entry);
+  return analysis.labels[static_cast<size_t>(entry)].value;
+}
+
+// The entry of categoricalEntries that shows value; -1 for none.
+int labelEntry(const ScalarAnalysis& analysis, double value) {
+  const auto found = std::find_if(analysis.labels.begin(),
+                                  analysis.labels.end(),
+                                  [value](const Label& label) { return label.value == value; });
+  return found == analysis.labels.end()
+             ? -1
+             : static_cast<int>(std::distance(analysis.labels.begin(), found));
 }
 
 // What the legend's rows or bar cannot show, e.g. "Cells · 3 categories".
@@ -329,7 +351,7 @@ QString legendSubtitle(std::optional<FieldAssociation> association,
                                                      : QStringLiteral("Points"));
   }
   if (analysis.categorical) {
-    parts << QStringLiteral("%1 categories").arg(analysis.uniqueValues.size());
+    parts << QStringLiteral("%1 categories").arg(analysis.labels.size());
   } else {
     parts << (analysis.colormap.map->group == ColormapGroup::Cyclic ? QStringLiteral("cyclic")
                                                                     : QStringLiteral("continuous"));
@@ -402,13 +424,10 @@ public:
                           std::function<void(const std::optional<QPointF>&)> onHover,
                           std::function<void(const QPointF&, Qt::MouseButton)> onClick,
                           std::function<void(double factor)> onZoom,
-                          std::function<void(bool active, bool erase)> onPaintHold,
-                          std::function<bool()> paintKeysLive,
                           QObject* parent = nullptr)
       : QObject(parent), vtkRoot_(vtkRoot), onSpace_(std::move(onSpace)),
         onPointerEvent_(std::move(onPointerEvent)), onHover_(std::move(onHover)),
-        onClick_(std::move(onClick)), onZoom_(std::move(onZoom)),
-        onPaintHold_(std::move(onPaintHold)), paintKeysLive_(std::move(paintKeysLive)) {
+        onClick_(std::move(onClick)), onZoom_(std::move(onZoom)) {
     if (vtkRoot_) {
       connect(vtkRoot_, &QObject::destroyed, this, [this] { vtkRoot_ = nullptr; });
     }
@@ -441,7 +460,7 @@ protected:
       return QObject::eventFilter(watched, event);
     }
 
-    // Annotation gets first dibs on pointer events so a paint stroke is not also
+    // The brush gets first dibs on pointer events so a paint stroke is not also
     // interpreted as a camera rotate/dolly by VTK.
     if (onPointerEvent_ &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove ||
@@ -519,23 +538,15 @@ protected:
   }
 
 private:
-  // Space, Q and the paint holds, which no QAction carries; true when consumed.
+  // Space and Q, which no QAction carries; true when consumed.
   bool handleKey(QEvent* event) {
     if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease &&
         event->type() != QEvent::ShortcutOverride) {
       return false;
     }
     auto* ke = static_cast<QKeyEvent*>(event);
-    const bool eraseKey = ke->key() == Qt::Key_E || ke->key() == Qt::Key_K;
-    // Only bare holds while annotating, so shortcuts such as Ctrl+K keep their keys. A
-    // release passes whatever the modifiers, so a hold always ends.
-    const bool bare =
-        event->type() == QEvent::KeyRelease ||
-        !(ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
-    const bool paintKey = bare && paintKeysLive_ && paintKeysLive_() &&
-                          (eraseKey || ke->key() == Qt::Key_A || ke->key() == Qt::Key_J);
     if (event->type() == QEvent::ShortcutOverride) {
-      if (ke->key() == Qt::Key_Space || ke->key() == Qt::Key_Q || paintKey) {
+      if (ke->key() == Qt::Key_Space || ke->key() == Qt::Key_Q) {
         ke->accept();
         return true;
       }
@@ -549,12 +560,6 @@ private:
     // Closing rather than quitting lets the window ask about unsaved labels.
     if (pressed && ke->key() == Qt::Key_Q) {
       vtkRoot_->window()->close();
-      return true;
-    }
-    // Hold A or J to paint, E or K to erase (J and K suit the left hand on the
-    // mouse); ignore X11 auto-repeat so the hold sticks.
-    if (!ke->isAutoRepeat() && onPaintHold_ && paintKey) {
-      onPaintHold_(pressed, pressed && eraseKey);
       return true;
     }
     return false;
@@ -574,28 +579,11 @@ private:
   std::function<void(const std::optional<QPointF>&)> onHover_;
   std::function<void(const QPointF&, Qt::MouseButton)> onClick_;
   std::function<void(double factor)> onZoom_;
-  std::function<void(bool active, bool erase)> onPaintHold_;
-  std::function<bool()> paintKeysLive_;
   std::optional<QPointF> pressedAt_; // where a press that may become a click began
   Qt::MouseButton pressedButton_ = Qt::NoButton;
 };
 
-// Paintable labels 1..kNumLabels, one swatch each; value 0 is "unlabeled". Kept at
-// 9 so the categorical LUT uses the distinct tab10 palette.
-constexpr int kNumLabels = AnnotationBar::kLabels;
-static_assert(AnnotationBar::kMaxCompareMaps == static_cast<int>(kMaxReferences),
-              "the bar offers a map per reference tile");
 constexpr size_t kMaxUndo = 50;
-
-// Top center, clear of the rail's column and wrapped to fit beside it.
-QRect annotationBarGeometry(const QWidget* viewport, AnnotationBar* bar, const QRect& rail) {
-  const int left = rail.right() + 1 + kRailPanelGap;
-  const int right = viewport->width() - kOverlayMargin;
-  const QSize size = bar->fitWidth(std::max(1, right - left));
-  const int x = std::clamp(
-      (viewport->width() - size.width()) / 2, left, std::max(left, right - size.width()));
-  return {QPoint(x, kOverlayMargin), size};
-}
 
 // The bytes of mesh in the format suffix names: legacy vtk, vtp or vtu. std::nullopt
 // when the writer reports an error, which it can do while Write() returns 1.
@@ -644,40 +632,6 @@ std::optional<std::string> serializeMesh(vtkDataSet* mesh, const QString& suffix
     return written(w, w->Write()) ? std::optional<std::string>(w->GetOutputString()) : std::nullopt;
   }
   return std::nullopt;
-}
-
-// Grow a set of cells outward from `seed` over shared-vertex adjacency, up to
-// `rings` expansion steps (ring 0 = just the seed cell). This walks the mesh
-// surface: the far side of a thin sheet shares no vertices with the near side,
-// so paint never jumps the gap the way a 3-D sphere brush would.
-std::vector<vtkIdType> growCells(vtkDataSet* ds, vtkIdType seed, int rings) {
-  std::vector<vtkIdType> out;
-  if (!ds || seed < 0) {
-    return out;
-  }
-  std::set<vtkIdType> visited{seed};
-  std::vector<vtkIdType> frontier{seed};
-  out.push_back(seed);
-  auto cellPts = vtkSmartPointer<vtkIdList>::New();
-  auto ptCells = vtkSmartPointer<vtkIdList>::New();
-  for (int ring = 0; ring < rings && !frontier.empty(); ++ring) {
-    std::vector<vtkIdType> next;
-    for (vtkIdType cell : frontier) {
-      ds->GetCellPoints(cell, cellPts);
-      for (vtkIdType i = 0; i < cellPts->GetNumberOfIds(); ++i) {
-        ds->GetPointCells(cellPts->GetId(i), ptCells);
-        for (vtkIdType j = 0; j < ptCells->GetNumberOfIds(); ++j) {
-          const vtkIdType nb = ptCells->GetId(j);
-          if (visited.insert(nb).second) {
-            next.push_back(nb);
-            out.push_back(nb);
-          }
-        }
-      }
-    }
-    frontier.swap(next);
-  }
-  return out;
 }
 
 } // namespace
@@ -742,14 +696,18 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
             setActivePane(*pane);
           }
         }
-        return handleAnnotatePointer(e);
+        return handleBrushPointer(e);
       },
-      // While annotation paints, the hover belongs to its brush preview. A pinned card
+      // While painting, the hover belongs to the brush preview. A pinned card
       // stays at its pin, which a turn or zoom of the camera may have moved.
       [this](const std::optional<QPointF>& pos) {
+        if (painting() && pos)
+          updateBrushPreview(*pos);
+        else
+          clearBrushPreview();
         if (pin_) {
           refreshProbe();
-        } else if (pos && probeAction_ && probeAction_->isChecked() && !paintArmed()) {
+        } else if (pos && probeAction_ && probeAction_->isChecked() && !painting()) {
           requestProbe(*pos);
         } else {
           hideProbe();
@@ -760,19 +718,25 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
           if (const auto pane = paneAt(pos)) {
             showPaneMenu(*pane, vtkWidget_->mapToGlobal(pos.toPoint()));
           }
-        } else if (probeAction_ && probeAction_->isChecked() && !paintArmed()) {
+        } else if (probeAction_ && probeAction_->isChecked() && !painting()) {
           pinProbe(pos);
         }
       },
       [this](double factor) { renderer_.dolly(factor); },
-      [this](bool active, bool erase) { setPaintHold(active, erase); },
-      [this]() { return annotating_; },
       this));
 
   setupPanes();
   buildRail();
   syncLayoutMetrics();
   panesChanged();
+  // Linked files follow the first, and a second turn would take them back to one field.
+  for (size_t pane = 0; options_.explode && pane < renderer_.panes().size(); ++pane) {
+    if (!exploded(pane)) {
+      explode(pane);
+    }
+  }
+  if (options_.annotate && brushAction_->isEnabled())
+    toggleBrush();
   if (playbackBar_) {
     restartTrace(); // its label, until a pin gives it a trace
     // Narrower, the bar's controls would overlap; shorter, the bar would reach the
@@ -784,7 +748,7 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
   // A press anywhere else in the view closes the open panel and still does its own job, so
   // a drag on the view still rotates. The rail's buttons toggle and switch panels; the
   // field list and the palette sit above the panel and close on a press of their own.
-  // Installed after VtkMouseFilter, so it sees the presses an annotation stroke takes.
+  // Installed after VtkMouseFilter, so it sees the presses a stroke takes.
   qApp->installEventFilter(new OutsidePress(
       vtkWidget_,
       {rail_, layersPanel_, colorPanel_, stylePanel_, menu_, palette_},
@@ -794,10 +758,6 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
         }
       },
       this));
-  if (options_.annotate && annotateAction_->isEnabled()) {
-    annotateAction_->setChecked(true);
-  }
-
   vtkWidget_->setFocus();
 }
 
@@ -953,13 +913,12 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
 }
 
 void ViewerWindow::setupPanes(const ScalarField& initial) {
-  if (options_.commonCatLut)
-    renderer_.setSharedCatAnalysis(buildCommonCatAnalysis(rawPointers(load_.meshes.meshes)));
-  renderer_.setup(load_.meshes.meshes, load_.meshes.groups, partColors_, options_.mode, initial);
+  renderer_.setup(
+      load_.meshes.meshes, load_.meshes.groups, partColors_, initial, options_.commonCatLut);
   if (volumeScene_)
     renderer_.addImagePlanes(volumeScene_->planes(), volumeScene_->worldBounds());
   fillLayersPanel();
-  vectorFields_ = collectFields(rawPointers(load_.meshes.meshes), 3);
+  vectorFields_ = collectFields(rawMeshPointers(load_.meshes.meshes), 3);
 
   const std::vector<SceneField>& fields = renderer_.fields();
   for (size_t field = 0; options_.fixedRange && field < fields.size(); ++field) {
@@ -984,17 +943,7 @@ void ViewerWindow::setupPanes(const ScalarField& initial) {
           new PanelLabel(pane, overlay::fromView(load_.meshes.groups[pane].name), vtkWidget_);
     }
     if (!panes[pane].fields.empty()) {
-      ui.pager = barPager ? playbackBar_->pager()
-                          : new ScalarPager(PagerPlacement::Capsule,
-                                            spaceAction(Qt::NoModifier, playbackBar_ != nullptr),
-                                            vtkWidget_);
-      connect(ui.pager, &ScalarPager::stepRequested, this, [this, pane](int step) {
-        stepPane(pane, step);
-      });
-      connect(ui.pager, &ScalarPager::listRequested, this, [this, pane]() { openFieldList(pane); });
-      connect(ui.pager, &ScalarPager::splitRequested, this, [this, pane](bool split) {
-        setPaneSplit(pane, split);
-      });
+      ui.pager = makePager(barPager ? std::optional<size_t>() : std::optional<size_t>(pane));
     }
     paneUi_.push_back(ui);
   }
@@ -1009,11 +958,57 @@ void ViewerWindow::setupPanes(const ScalarField& initial) {
 }
 
 // The legend follows whichever field its tile shows when the user acts on it.
+// A capsule for the pane, or without one the playback bar's pager for the only pane.
+ScalarPager* ViewerWindow::makePager(std::optional<size_t> capsule) {
+  const size_t pane = capsule.value_or(0);
+  ScalarPager* pager = capsule
+                           ? new ScalarPager(PagerPlacement::Capsule,
+                                             spaceAction(Qt::NoModifier, playbackBar_ != nullptr),
+                                             vtkWidget_)
+                           : playbackBar_->pager();
+  connect(
+      pager, &ScalarPager::stepRequested, this, [this, pane](int step) { stepPane(pane, step); });
+  connect(pager, &ScalarPager::listRequested, this, [this, pane]() { openFieldList(pane); });
+  connect(pager, &ScalarPager::explodeRequested, this, [this, pane]() { explode(pane); });
+  return pager;
+}
+
 ColorBarWidget* ViewerWindow::makeLegend(size_t tile) {
   auto* legend = new ColorBarWidget(vtkWidget_);
   legend->setVisible(false);
   legend->setFocusPolicy(Qt::NoFocus);
   connect(legend, &ColorBarWidget::sizeHintChanged, this, &ViewerWindow::layoutPanes);
+  connect(legend, &ColorBarWidget::removeRequested, this, [this, tile]() {
+    const Tile& shown = renderer_.tiles()[tile];
+    std::vector<size_t> fields = renderer_.panes()[shown.pane].shown;
+    fields.erase(std::remove(fields.begin(), fields.end(), shown.field), fields.end());
+    showFields(shown.pane, fields);
+  });
+  connect(legend, &ColorBarWidget::droppedAt, this, [this, tile](const QPoint& globalPos) {
+    moveTile(tile, vtkWidget_->mapFromGlobal(globalPos));
+  });
+  // What the legend asks for its labels, of the field its tile shows then.
+  const auto field = [this, tile]() { return renderer_.tiles()[tile].field; };
+  connect(legend, &ColorBarWidget::labelChosen, this, [this, field](int entry) {
+    if (const auto shown = field())
+      selectLabel(*shown, entry);
+  });
+  connect(legend, &ColorBarWidget::labelTyped, this, [this, field](int entry, const QString& text) {
+    if (const auto shown = field()) {
+      typeLabel(*shown, entry, text);
+    }
+  });
+  connect(legend, &ColorBarWidget::labelMoved, this, [this, field](int from, int to) {
+    if (const auto shown = field()) {
+      moveLabel(*shown, from, to);
+    }
+  });
+  connect(legend,
+          &ColorBarWidget::labelMenuRequested,
+          this,
+          [this, tile](int entry, const QRect& row) { showLabelMenu(tile, entry, row); });
+  connect(legend, &ColorBarWidget::undoRequested, this, [this]() { undoLabels(); });
+  connect(legend, &ColorBarWidget::saveRequested, this, [this]() { saveMesh(SaveMode::InPlace); });
   connectColors(legend, tile);
   return legend;
 }
@@ -1229,290 +1224,516 @@ void ViewerWindow::applyPlayTimerInterval() {
   playTimer_->setInterval(std::max(4, static_cast<int>(std::round(1000.0 / fps))));
 }
 
-// The array strokes write: the shown field when it is categorical with at most
-// kNumLabels categories, so an existing annotation is fixed in place with its values
-// and colors; otherwise the cell array "label", created when missing.
-void ViewerWindow::bindLabelArray() {
-  vtkDataSet* mesh = renderer_.getPrimaryMesh();
-  if (!mesh) {
-    return;
-  }
-  ScalarField target{"label", FieldAssociation::Cell};
-  const SceneField* shown = nullptr;
-  const Pane& pane = renderer_.panes().front();
-  if (pane.first >= 0) {
-    const SceneField& field = renderer_.fields()[pane.fields[static_cast<size_t>(pane.first)]];
-    if (field.analysis.categorical &&
-        field.analysis.uniqueValues.size() <= static_cast<size_t>(kNumLabels) &&
-        arrayForAssociation(mesh, field.field.name, field.field.association)) {
-      target = field.field;
-      shown = &field;
-    }
-  }
-  if (target.name != labelField_.name || target.association != labelField_.association) {
-    undoStack_.clear();
-    annotationBar_->setUndoAvailable(false);
-  }
-  labelField_ = target;
-  labelArray_ = arrayForAssociation(mesh, target.name, target.association);
-  if (!labelArray_) {
-    auto arr = vtkSmartPointer<vtkIntArray>::New();
-    arr->SetName("label");
-    arr->SetNumberOfComponents(1);
-    arr->SetNumberOfTuples(mesh->GetNumberOfCells());
-    arr->FillComponent(0, 0.0);
-    mesh->GetCellData()->AddArray(arr);
-    labelArray_ = arr;
-  }
-
-  std::vector<AnnotationBar::Label> labels;
-  const auto addLabel = [&labels, this](double value) {
-    double rgb[3];
-    labelLut_->GetColor(value, rgb);
-    labels.push_back(
-        {QString::number(value, 'g', 15), overlay::toQColor({rgb[0], rgb[1], rgb[2]})});
-  };
-  if (shown) {
-    // The swatches are the categories, with the whole-number gaps filled when they fit
-    // and the value past the largest when a swatch is left: a region missing from this
-    // file (one the segmentation lost) can be painted back. Erase leaves no value: NaN
-    // where the array can hold it, else 0.
-    const std::set<double>& present = shown->analysis.uniqueValues;
-    std::set<double> domain = present;
-    constexpr double kExactWhole = 9007199254740992.0; // 2^53
-    const bool whole = std::all_of(present.begin(), present.end(), [](double v) {
-      return v == std::floor(v) && std::abs(v) < kExactWhole;
-    });
-    // Only values the array stores as they are: 256 in an unsigned char array would
-    // land as 0. Past 2^53 doubles no longer step by one, so nothing is filled in.
-    const auto storable = [array = labelArray_](double v) {
-      if (array->GetDataType() == VTK_FLOAT) {
-        const float stored = static_cast<float>(v);
-        return static_cast<double>(stored) == v;
-      }
-      return v >= array->GetDataTypeMin() && v <= array->GetDataTypeMax();
-    };
-    // The gaps come before the next value: {1, 3..9} needs all nine swatches for 1..9.
-    if (whole && !present.empty() && *present.rbegin() - *present.begin() + 1.0 <= kNumLabels) {
-      for (double v = *present.begin(); v <= *present.rbegin(); ++v) {
-        if (storable(v)) {
-          domain.insert(v);
-        }
-      }
-      const double next = *present.rbegin() + 1.0;
-      if (domain.size() < static_cast<size_t>(kNumLabels) && storable(next)) {
-        domain.insert(next);
-      }
-    }
-    // Colored as the field is: whole values pick their colors by value.
-    labelLut_ =
-        createCategoricalLookupTable(domain, shown->analysis.coloring, shown->analysis.fileColors);
-    labelRange_[0] = *domain.begin();
-    labelRange_[1] = *domain.rbegin();
-    const bool floating =
-        labelArray_->GetDataType() == VTK_FLOAT || labelArray_->GetDataType() == VTK_DOUBLE;
-    labelValues_ = {floating ? std::numeric_limits<double>::quiet_NaN() : 0.0};
-    for (const double v : domain) {
-      labelValues_.push_back(v);
-      addLabel(v);
-    }
-  } else {
-    // Fixed value→color LUT so a value keeps its color while the array is edited;
-    // Tab10, the colors labels had before palettes could be picked.
-    std::set<double> domain;
-    labelValues_.clear();
-    for (int v = 0; v <= kNumLabels; ++v) {
-      domain.insert(static_cast<double>(v));
-      labelValues_.push_back(static_cast<double>(v));
-    }
-    CategoryColoring labelColors;
-    labelColors.palette = findCategoryPalette("tab10");
-    labelLut_ = createCategoricalLookupTable(domain, labelColors, {});
-    labelLut_->SetTableValue(0, 0.6, 0.6, 0.6, 1.0); // value 0 = unlabeled → grey
-    labelLut_->Modified();
-    labelRange_[0] = 0.0;
-    labelRange_[1] = kNumLabels;
-    for (int v = 1; v <= kNumLabels; ++v) {
-      addLabel(static_cast<double>(v));
-    }
-  }
-  annotationBar_->setArrayName(QString::fromStdString(target.name));
-  annotationBar_->setLabels(labels);
-  if (currentLabel_ >= static_cast<int>(labelValues_.size())) {
-    currentLabel_ = 1;
-  }
-  annotationBar_->setLabel(currentLabel_);
+bool ViewerWindow::paintable() const {
+  const auto& files = load_.meshes;
+  return !files.meshes.empty() && files.groups.size() == 1 &&
+         std::adjacent_find(files.names.begin(), files.names.end(), std::not_equal_to<>()) ==
+             files.names.end() &&
+         !(temporal_ && temporal_->playable());
 }
 
-void ViewerWindow::setupAnnotation() {
-  // GetPointCells (used by the surface brush BFS) needs the reverse links built.
-  if (auto* pd = vtkPolyData::SafeDownCast(renderer_.getPrimaryMesh())) {
-    pd->BuildLinks();
-  } else if (auto* ug = vtkUnstructuredGrid::SafeDownCast(renderer_.getPrimaryMesh())) {
-    ug->BuildLinks();
-  }
-  picker_ = vtkSmartPointer<vtkCellPicker>::New();
-  picker_->SetTolerance(0.0005);
-  // Only the labelled mesh's actor: the brush preview, glyphs and other parts would
-  // answer with cell ids of other datasets.
-  picker_->PickFromListOn();
-  if (!renderer_.context.actors.empty()) {
-    picker_->AddPickList(renderer_.context.actors.front());
-  }
-
-  if (annotationBar_)
-    return;
-  annotationBar_ = new AnnotationBar(vtkWidget_);
-  annotationBar_->setBrushRings(brushRings_);
-  QObject::connect(annotationBar_, &AnnotationBar::toolChosen, this, [this](AnnotationTool tool) {
-    tool_ = tool;
-    applyTool();
-  });
-  QObject::connect(
-      annotationBar_, &AnnotationBar::labelChosen, this, [this](int label) { pickLabel(label); });
-  QObject::connect(annotationBar_, &AnnotationBar::brushRingsChosen, this, [this](int rings) {
-    setBrushRings(rings);
-  });
-  QObject::connect(annotationBar_, &AnnotationBar::undoRequested, this, [this]() { undoStroke(); });
-  QObject::connect(annotationBar_, &AnnotationBar::saveRequested, this, [this]() {
-    saveMesh(SaveMode::InPlace);
-  });
-  QObject::connect(annotationBar_, &AnnotationBar::saveAsRequested, this, [this]() {
-    saveMesh(SaveMode::NewFile);
-  });
-  QObject::connect(annotationBar_, &AnnotationBar::leaveRequested, this, [this]() {
-    annotateAction_->setChecked(false);
-  });
-  QObject::connect(annotationBar_, &AnnotationBar::compareMapsChosen, this, [this](int count) {
-    setCompareMaps(static_cast<size_t>(std::max(count, 0)));
-    panesChanged();
-  });
-  for (size_t slot = 0; slot < kMaxReferences; ++slot) {
-    auto* chip = new FieldChip(vtkWidget_);
-    chip->hide();
-    connect(chip, &FieldChip::clicked, this, [this, slot]() { openCompareList(slot); });
-    compareChips_.push_back(chip);
-  }
-  for (size_t line = 0; line < kMaxReferences; ++line) {
-    auto* divider = new QWidget(vtkWidget_);
-    divider->setAttribute(Qt::WA_TransparentForMouseEvents);
-    divider->setAttribute(Qt::WA_StyledBackground);
-    divider->setStyleSheet(
-        QStringLiteral("background: %1;").arg(overlay::css(overlay::kSelectedBorder)));
-    divider->hide();
-    compareDividers_.push_back(divider);
-  }
-
-  const QString undo = QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText);
-  keyHints_ =
-      new KeyHints({{{QStringLiteral("A"), QStringLiteral("J")}, QStringLiteral("hold to paint")},
-                    {{QStringLiteral("E"), QStringLiteral("K")}, QStringLiteral("hold to erase")},
-                    {{QStringLiteral("1–9")}, QStringLiteral("pick label")},
-                    {{QStringLiteral("+"), QStringLiteral("−")}, QStringLiteral("brush")},
-                    {{QStringLiteral("T")}, QStringLiteral("compare")},
-                    {{undo}, QStringLiteral("undo")}},
-                   vtkWidget_);
+bool ViewerWindow::labelsEditable(size_t field) const {
+  const auto& analysis = renderer_.fields()[field].analysis;
+  if (!paintable() || !analysis.categorical)
+    return false;
+  auto* array = labelArray(field);
+  if (!array)
+    return false;
+  // Undo must also be able to reconstruct the original integer IDs.
+  const auto& values = analysis.usage;
+  return values.empty() ||
+         (storesValue(array, values.begin()->first) && storesValue(array, values.rbegin()->first));
 }
 
-// Leaving keeps the labels, the tool, label and brush for the next entry.
-void ViewerWindow::setAnnotating(bool on) {
-  if (on == annotating_) {
+vtkDataArray* ViewerWindow::labelArray(size_t field) const {
+  const ScalarField& target = renderer_.fields()[field].field;
+  auto* array = arrayForAssociation(renderer_.getPrimaryMesh(), target.name, target.association);
+  return array && array->GetNumberOfComponents() == 1 ? array : nullptr;
+}
+
+LabelCheck
+ViewerWindow::checkLabel(size_t field, int entry, const QString& text, Label* parsed) const {
+  const SceneField& scene = renderer_.fields()[field];
+  const std::vector<Label>& labels = scene.analysis.labels;
+  const Label* own = entry >= 0 && static_cast<size_t>(entry) < labels.size()
+                         ? &labels[static_cast<size_t>(entry)]
+                         : nullptr;
+  if (text.isEmpty()) {
+    return {};
+  }
+  const std::optional<Label> typed = parseLabel(text, &scene.analysis);
+  if (!typed) {
+    return {LabelCheck::Invalid,
+            own ? QStringLiteral("Start with the value, like %1.").arg(labelText(*own))
+                : QStringLiteral("Start with a number, like 0 LA.")};
+  }
+  vtkDataArray* array = labelArray(field);
+  const QString value = QString::fromStdString(categoryText(typed->value));
+  if (!array || !storesValue(array, typed->value)) {
+    return {LabelCheck::Invalid,
+            QStringLiteral("%1 cannot store %2.").arg(overlay::fromView(scene.field.name), value)};
+  }
+  if (parsed)
+    *parsed = *typed;
+  const auto clash = std::find_if(labels.begin(), labels.end(), [&](const Label& label) {
+    return label.value == typed->value && &label != own;
+  });
+  if (clash != labels.end() && !own) {
+    return {LabelCheck::Invalid,
+            clash->name.empty() ? QStringLiteral("%1 is already in the list.").arg(value)
+                                : QStringLiteral("%1 is already in the list as %2.")
+                                      .arg(value, QString::fromStdString(clash->name))};
+  }
+  if (clash != labels.end()) {
+    return {LabelCheck::Merges,
+            QStringLiteral("%1 is %2. ↵ merges %3 into it.")
+                .arg(value,
+                     clash->name.empty() ? QStringLiteral("in use")
+                                         : QString::fromStdString(clash->name),
+                     labelName(*own))};
+  }
+  const auto count =
+      own && typed->value != own->value ? scene.analysis.usageOf(own->value).primary : vtkIdType{0};
+  if (count > 0) {
+    const bool cells = scene.field.association == FieldAssociation::Cell;
+    return {LabelCheck::Fine,
+            QStringLiteral("%1 %2 %3 %4.")
+                .arg(QLocale(QLocale::English).toString(static_cast<qlonglong>(count)),
+                     count == 1 ? (cells ? QStringLiteral("cell") : QStringLiteral("point"))
+                                : (cells ? QStringLiteral("cells") : QStringLiteral("points")),
+                     count == 1 ? QStringLiteral("becomes") : QStringLiteral("become"),
+                     value)};
+  }
+  return {};
+}
+
+void ViewerWindow::typeLabel(size_t field, int entry, const QString& text) {
+  const auto& analysis = renderer_.fields()[field].analysis;
+  if (strokeValue_ || text.isEmpty() || entry >= static_cast<int>(analysis.labels.size()))
+    return;
+  Label typed;
+  const auto kind = checkLabel(field, entry, text, &typed).kind;
+  if (kind == LabelCheck::Invalid)
+    return;
+  if (kind == LabelCheck::Merges) {
+    mergeLabel(field, analysis.labels[static_cast<size_t>(entry)].value, typed.value);
     return;
   }
-  if (on) {
-    if (!picker_) {
-      setupAnnotation();
+
+  std::vector<Label> labels = analysis.labels;
+  TupleChanges changes;
+  if (entry < 0) {
+    labels.push_back(typed);
+    if (!annotating() || selection_->field == field) {
+      selection_ = LabelSelection{field, typed.value};
+      brushBar_->setTool(AnnotationTool::Rotate);
     }
-    bindLabelArray();
-    // The labels take the pane's one tile; the bar's swatches are their legend.
-    renderer_.setPaneMode(0, PaneMode::Single);
-    annotating_ = true;
-    renderer_.setLabelColoring(labelField_, labelLut_, labelRange_);
-    // The painted field may be another one now; the maps keep the others.
-    setCompareMaps(compareCount_);
   } else {
+    const auto index = static_cast<size_t>(entry);
+    const Label& own = analysis.labels[index];
+    if (typed == own)
+      return;
+    if (typed.value == own.value) {
+      labels[index] = typed;
+      return changeLabels(field, std::move(labels));
+    }
+    const auto use = analysis.usageOf(own.value);
+    if (use.elsewhere)
+      labels.push_back(typed);
+    else
+      labels[index] = typed;
+    if (selection_ && selection_->field == field && selection_->value == own.value)
+      selection_->value = typed.value;
+    if (use.primary)
+      changes = recode(labelArray(field), own.value, typed.value);
+  }
+  analysis.keepOrder(labels);
+  changeLabels(field, std::move(labels), std::move(changes));
+}
+
+void ViewerWindow::changeLabels(size_t field,
+                                std::optional<std::vector<Label>> labels,
+                                TupleChanges values,
+                                const QString& message) {
+  undo_.push_back({field, std::move(values), std::move(labels), !isWindowModified()});
+  if (undo_.size() > kMaxUndo) {
+    undo_.erase(undo_.begin());
+  }
+  auto& edit = undo_.back();
+  renderer_.editLabels(field, edit.labels, edit.values, false);
+  setWindowModified(true);
+  syncBrush();
+  if (!message.isEmpty()) {
+    notice_->post(message, NoticeKind::Info);
+  }
+}
+
+void ViewerWindow::moveLabel(size_t field, int from, int to) {
+  std::vector<Label> labels = renderer_.fields()[field].analysis.labels;
+  const auto count = static_cast<int>(labels.size());
+  if (strokeValue_ || !labelsEditable(field) || from < 0 || from >= count || to < 0 ||
+      to >= count || from == to) {
+    return;
+  }
+  const Label moved = labels[static_cast<size_t>(from)];
+  labels.erase(labels.begin() + from);
+  labels.insert(labels.begin() + to, moved);
+  changeLabels(field, std::move(labels));
+}
+
+void ViewerWindow::mergeLabel(size_t field, double from, double into) {
+  const ScalarAnalysis& analysis = renderer_.fields()[field].analysis;
+  const int source = labelEntry(analysis, from);
+  const int target = labelEntry(analysis, into);
+  vtkDataArray* array = labelArray(field);
+  if (source < 0 || target < 0 || source == target || !array || !storesValue(array, into)) {
+    return;
+  }
+  const auto use = analysis.usageOf(from);
+  if (!use.primary && use.elsewhere)
+    return;
+  const QString message = QStringLiteral("%1 merged into %2")
+                              .arg(labelName(analysis.labels[static_cast<size_t>(source)]),
+                                   labelName(analysis.labels[static_cast<size_t>(target)]));
+  std::optional<std::vector<Label>> labels;
+  if (!use.elsewhere) {
+    labels = analysis.labels;
+    labels->erase(labels->begin() + source);
+  }
+  if (selection_ && selection_->field == field && selection_->value == from) {
+    selection_->value = into;
+  }
+  changeLabels(
+      field, std::move(labels), use.primary ? recode(array, from, into) : TupleChanges{}, message);
+}
+
+void ViewerWindow::removeLabel(size_t field, double value) {
+  const ScalarAnalysis& analysis = renderer_.fields()[field].analysis;
+  const int entry = labelEntry(analysis, value);
+  // A label on the mesh goes by merging it into another.
+  if (strokeValue_ || entry < 0 || analysis.usage.count(value) > 0) {
+    return;
+  }
+  std::vector<Label> labels = analysis.labels;
+  const QString message =
+      QStringLiteral("%1 removed").arg(labelName(labels[static_cast<size_t>(entry)]));
+  labels.erase(labels.begin() + entry);
+  changeLabels(field, std::move(labels), {}, message);
+}
+
+// Beside the legend and level with the label's row, so the labels stay readable under it.
+void ViewerWindow::showLabelMenu(size_t tile, int entry, const QRect& row) {
+  const std::optional<size_t> shown = renderer_.tiles()[tile].field;
+  if (!shown || !labelsEditable(*shown)) {
+    return;
+  }
+  const size_t field = *shown;
+  const SceneField& scene = renderer_.fields()[field];
+  if (entry < 0 || static_cast<size_t>(entry) >= scene.analysis.labels.size()) {
+    return;
+  }
+  const Label label = scene.analysis.labels[static_cast<size_t>(entry)];
+  ColorBarWidget* legend = legends_[tile];
+  const QRect legendRect = globalRect(legend);
+  const QRect anchor(legendRect.left(), row.top(), legendRect.width(), row.height());
+  std::vector<MenuItem> items;
+  SearchItem rename;
+  rename.text = QStringLiteral("Rename");
+  const bool selected =
+      annotating() && selection_->field == field && selection_->value == label.value;
+  if (selected)
+    rename.shortcut = QStringLiteral("F2");
+  items.push_back({rename, [legend, entry]() { legend->editLabel(entry, false); }});
+  SearchItem color;
+  color.text = QStringLiteral("Change color…");
+  items.push_back(
+      {color, [legend, entry, row]() { legend->showCategoryMenu(entry, row.bottomLeft()); }});
+  SearchItem value;
+  value.text = QStringLiteral("Change value");
+  items.push_back({value, [legend, entry]() { legend->editLabel(entry, true); }});
+  if (scene.analysis.usage.count(label.value) == 0) {
+    SearchItem remove;
+    remove.text = QStringLiteral("Remove");
+    if (selected)
+      remove.shortcut = QKeySequence(Qt::Key_Backspace).toString(QKeySequence::NativeText);
+    items.push_back({remove, [this, field, label]() { removeLabel(field, label.value); }});
+  } else if (scene.analysis.labels.size() > 1) {
+    SearchItem merge;
+    merge.text = QStringLiteral("Merge into…");
+    items.push_back({merge, [this, field, label, anchor]() {
+                       // The second level: every other label, with its color.
+                       const SceneField& current = renderer_.fields()[field];
+                       const std::vector<LegendEntry> entries =
+                           categoricalEntries(current.lut, current.analysis);
+                       std::vector<MenuItem> targets;
+                       for (size_t index = 0; index < current.analysis.labels.size(); ++index) {
+                         const Label& target = current.analysis.labels[index];
+                         if (target.value == label.value || index >= entries.size()) {
+                           continue;
+                         }
+                         SearchItem into;
+                         into.text = labelText(target);
+                         into.enabled = storesValue(labelArray(field), target.value);
+                         into.group = QStringLiteral("Merge %1 into").arg(labelName(label));
+                         into.icon = paletteIcon({entries[index].color}, QSize(14, 14));
+                         targets.push_back(
+                             {into, [this, field, from = label.value, to = target.value]() {
+                                mergeLabel(field, from, to);
+                              }});
+                       }
+                       menu_->open(anchor, MenuSide::Beside, std::move(targets));
+                     }});
+  }
+  menu_->open(anchor, MenuSide::Beside, std::move(items));
+}
+
+std::optional<ViewerWindow::LabelSelection> ViewerWindow::firstLabel(size_t field) const {
+  const auto& scene = renderer_.fields()[field];
+  auto* array = labelArray(field);
+  const bool background =
+      scene.field.name == "label" && scene.field.association == FieldAssociation::Cell;
+  std::optional<LabelSelection> fallback;
+  for (const auto& label : scene.analysis.labels) {
+    if (storesValue(array, label.value)) {
+      fallback = LabelSelection{field, label.value};
+      if (!background || label.value != 0.0)
+        break;
+    }
+  }
+  return fallback;
+}
+
+void ViewerWindow::selectLabel(size_t field, int entry) {
+  const auto value = categoryValue(renderer_.fields()[field].analysis, entry);
+  if (!value || std::isnan(*value) || !labelsEditable(field))
+    return;
+  if (!storesValue(labelArray(field), *value)) {
+    notice_->post(QStringLiteral("This array cannot store the selected value"), NoticeKind::Error);
+    return;
+  }
+  const bool retarget = annotating() && selection_->field != field;
+  if (retarget)
     endStroke();
-    heldTool_.reset();
-    annotating_ = false;
-    // Back to the field shown before; a label field of the file has new values.
-    renderer_.setLabelColoring(labelField_, nullptr, labelRange_);
-    if (const auto labels = renderer_.findField(labelField_)) {
-      renderer_.reanalyzeField(*labels);
-    }
-    menu_->dismiss(); // a map's
-    applyCompare();
-  }
-  annotationBar_->setVisible(on);
-  keyHints_->setVisible(on);
-  if (paneUi_.front().pager && paneUi_.front().pager->parentWidget() != vtkWidget_) {
-    paneUi_.front().pager->setVisible(!on);
-  }
-  syncAnnotateKeys();
-  panesChanged();
-  applyTool();
-}
-
-AnnotationTool ViewerWindow::activeTool() const {
-  return heldTool_.value_or(tool_);
-}
-
-void ViewerWindow::applyTool() {
-  annotationBar_->setTool(activeTool());
-  if (paintArmed()) {
-    vtkWidget_->setCursor(makeBrushCursor());
-    hideProbe();
-  } else {
-    vtkWidget_->setCursor(sceneCursor());
-  }
-  refreshBrushPreview();
-}
-
-// Press-and-hold from VtkMouseFilter: A or J arms Paint and E or K arms Erase while held; the
-// release goes back to the tool chosen on the bar.
-void ViewerWindow::setPaintHold(bool active, bool erase) {
-  if (!annotating_) {
+  selection_ = LabelSelection{field, *value};
+  if (retarget) {
+    brushBar_->setTool(AnnotationTool::Rotate);
+    syncBrush();
     return;
   }
-  if (active) {
-    heldTool_ = erase ? AnnotationTool::Erase : AnnotationTool::Paint;
-  } else {
-    heldTool_.reset();
+  for (size_t i = 0; i < legends_.size(); ++i) {
+    const bool selected = renderer_.tiles()[i].field == field;
+    legends_[i]->setSelectedLabel(selected ? entry : -1, selected && annotating());
   }
-  applyTool();
+  if (annotating())
+    refreshBrushPreview();
 }
 
-bool ViewerWindow::handleAnnotatePointer(QMouseEvent* event) {
+ColorBarWidget* ViewerWindow::annotationLegend() const {
+  if (annotating()) {
+    for (size_t i = 0; i < legends_.size(); ++i) {
+      const auto& tile = renderer_.tiles()[i];
+      if (tile.shown && tile.field == selection_->field)
+        return legends_[i];
+    }
+  }
+  return nullptr;
+}
+
+void ViewerWindow::beginAnnotation(size_t field) {
+  const auto& scene = renderer_.fields()[field];
+  if (!selection_ || selection_->field != field ||
+      labelEntry(scene.analysis, selection_->value) < 0)
+    selection_ = firstLabel(field);
+  if (!selection_) {
+    notice_->post(QStringLiteral("This array cannot store the selected value"), NoticeKind::Error);
+    brushAction_->setChecked(false);
+    return;
+  }
+  brushBar_->setTool(AnnotationTool::Rotate);
+  const auto& pane = renderer_.panes().front();
+  beforeAnnotation_ = pane.shown;
+  // GetPointCells needs reverse links only when starting a session.
+  if (auto* pd = vtkPolyData::SafeDownCast(renderer_.getPrimaryMesh()))
+    pd->BuildLinks();
+  else if (auto* ug = vtkUnstructuredGrid::SafeDownCast(renderer_.getPrimaryMesh()))
+    ug->BuildLinks();
+  if (std::find(pane.shown.begin(), pane.shown.end(), field) == pane.shown.end()) {
+    auto fields = pane.shown.size() > 1 ? pane.shown : std::vector<size_t>{};
+    if (fields.size() == pane.tileCount)
+      fields.pop_back();
+    fields.push_back(field);
+    renderer_.showFields(0, fields);
+  }
+  syncBrush();
+}
+
+void ViewerWindow::endAnnotation() {
+  if (!annotating())
+    return;
+  endStroke();
+  if (*beforeAnnotation_ != renderer_.panes().front().shown) {
+    for (auto* legend : legends_)
+      legend->cancelLabelEdit();
+    renderer_.showFields(0, *beforeAnnotation_);
+  }
+  beforeAnnotation_.reset();
+  syncBrush();
+}
+
+void ViewerWindow::toggleBrush() {
+  if (annotating() || !paintable())
+    return endAnnotation();
+  const Pane& pane = renderer_.panes().front();
+  const auto available = [this](size_t field) {
+    return labelsEditable(field) && !renderer_.fields()[field].analysis.labels.empty();
+  };
+  if (selection_ &&
+      std::find(pane.shown.begin(), pane.shown.end(), selection_->field) != pane.shown.end() &&
+      available(selection_->field))
+    return beginAnnotation(selection_->field);
+  if (const auto found = std::find_if(pane.shown.begin(), pane.shown.end(), available);
+      found != pane.shown.end())
+    return beginAnnotation(*found);
+
+  // No category on view. Never replace an unrelated vector or text array named label.
+  const ScalarField target{"label", FieldAssociation::Cell};
+  std::optional<size_t> field = renderer_.findField(target);
+  vtkDataSet* mesh = renderer_.getPrimaryMesh();
+  auto* cells = mesh->GetCellData();
+  std::vector<Label> initial;
+  for (int value = 0; value <= 9; ++value)
+    initial.push_back({static_cast<double>(value), {}});
+  if (!cells->GetAbstractArray(target.name.c_str())) {
+    vtkNew<vtkIntArray> labels;
+    labels->SetName(target.name.c_str());
+    labels->SetNumberOfTuples(mesh->GetNumberOfCells());
+    labels->FillComponent(0, 0.0);
+    cells->AddArray(labels);
+  }
+  if (auto* array = cells->GetArray(target.name.c_str());
+      !field && array && array->GetNumberOfComponents() == 1) {
+    // A full grid becomes the first page when the new label needs another tile.
+    if (pane.fields.size() == kMaxTiles && exploded(0))
+      paneUi_.front().page = 1;
+    field = renderer_.addField(target, std::move(initial));
+    if (!paneUi_.front().pager) {
+      paneUi_.front().pager = makePager(size_t{0});
+      syncLayoutMetrics();
+    }
+  } else if (field && labelArray(*field) && !renderer_.fields()[*field].analysis.categorical) {
+    renderer_.setLabels(*field, std::move(initial));
+  }
+  if (field && available(*field))
+    return beginAnnotation(*field);
+
+  brushAction_->setChecked(false);
+  notice_->post(
+      QStringLiteral("The existing label array cannot be painted. Choose a categorical field."),
+      NoticeKind::Error);
+}
+
+void ViewerWindow::undoLabels() {
+  if (undo_.empty() || strokeValue_) {
+    return;
+  }
+  LabelEdit edit = std::move(undo_.back());
+  undo_.pop_back();
+  renderer_.editLabels(edit.field, edit.labels, edit.values, true);
+  setWindowModified(!edit.wasClean);
+  syncBrush();
+}
+
+void ViewerWindow::syncEditActions() {
+  for (QAction* key : brushKeys_)
+    key->setEnabled(annotating());
+  undoKey_->setEnabled(!undo_.empty());
+  save_->setEnabled(isWindowModified() || resultMesh_);
+  saveAs_->setEnabled(save_->isEnabled() || annotating());
+  brushAction_->setChecked(annotating());
+}
+
+bool ViewerWindow::painting() const {
+  return annotating() && brushBar_->tool() != AnnotationTool::Rotate;
+}
+
+bool ViewerWindow::updateTool() {
+  vtkWidget_->setCursor(painting() ? makeBrushCursor() : sceneCursor());
+  if (painting())
+    hideProbe();
+  return refreshBrushPreview();
+}
+
+void ViewerWindow::updateBorders() {
+  auto* array = labelArray(selection_->field);
+  const auto source = std::make_pair(selection_->field, array ? array->GetMTime() : 0);
+  if (!regionBorders_) {
+    regionBorders_ = std::make_unique<RegionBorders>(renderer_.getPrimaryMesh());
+  } else if (source == borderSource_) {
+    return;
+  }
+  regionBorders_->update(array, renderer_.fields()[selection_->field].field.association);
+  borderSource_ = source;
+}
+
+void ViewerWindow::syncBrush() {
+  if (selection_ &&
+      labelEntry(renderer_.fields()[selection_->field].analysis, selection_->value) < 0) {
+    selection_ = annotating() ? firstLabel(selection_->field) : std::nullopt;
+    brushBar_->setTool(AnnotationTool::Rotate);
+    if (!selection_)
+      beforeAnnotation_.reset();
+  }
+  syncEditActions();
+  brushBar_->setVisible(annotating());
+  explodeAction_->setText(annotating() ? QStringLiteral("Cycle comparisons")
+                                       : QStringLiteral("Exploded view"));
+  const bool outline = annotating() && renderer_.panes().front().shown.size() > 1;
+  if (outline)
+    updateBorders();
+  renderer_.setOutline(outline ? regionBorders_->lines() : nullptr,
+                       annotating() ? std::optional<size_t>(selection_->field) : std::nullopt);
+  panesChanged();
+  if (!updateTool())
+    renderer_.context.window->Render();
+}
+
+std::optional<double> ViewerWindow::brushValue(Qt::MouseButton button) const {
+  auto* array = annotating() ? labelArray(selection_->field) : nullptr;
+  if (!array)
+    return std::nullopt;
+  if (brushBar_->tool(button) != AnnotationTool::Erase)
+    return selection_->value;
+  const int type = array->GetDataType();
+  return type == VTK_FLOAT || type == VTK_DOUBLE ? std::numeric_limits<double>::quiet_NaN() : 0.0;
+}
+
+bool ViewerWindow::handleBrushPointer(QMouseEvent* event) {
   if (strokeValue_ && strokeReleaseMissed(event->type(), event->button(), event->buttons())) {
     endStroke();
   }
+  const QPointF pos = mouseLocalPos(event);
   switch (event->type()) {
   case QEvent::MouseButtonPress:
     if (strokeValue_) {
       return true; // another button during a stroke
     }
-    // Beside the painted view a drag turns the camera.
-    if (!paintArmed() || !inPaintTile(mouseLocalPos(event))) {
+    // Off the mesh, with another button or with a modifier held, a drag moves the camera.
+    if (!painting() || (event->button() != Qt::LeftButton && event->button() != Qt::RightButton) ||
+        event->modifiers() != Qt::NoModifier || event->buttons() != event->button())
       return false;
-    }
-    strokeValue_ = strokeLabel(activeTool(), event->button(), currentLabel_);
-    if (!strokeValue_) {
-      return false;
-    }
-    currentStroke_.clear();
-    clearBrushPreview();
-    paintAtWidgetPos(mouseLocalPos(event), *strokeValue_);
-    return true;
-  case QEvent::MouseMove:
-    if (strokeValue_) {
-      paintAtWidgetPos(mouseLocalPos(event), *strokeValue_);
+    if (auto ids = brushCells(pos); !ids.empty()) {
+      strokeValue_ = brushValue(event->button());
+      clearBrushPreview();
+      if (!strokeValue_)
+        return false;
+      paintCells(ids);
       return true;
     }
-    if (paintArmed() && event->buttons() == Qt::NoButton) {
-      const bool brush = inPaintTile(mouseLocalPos(event));
-      if (brush != (vtkWidget_->cursor().shape() == Qt::BitmapCursor)) {
-        vtkWidget_->setCursor(brush ? makeBrushCursor() : sceneCursor());
-      }
-      updateBrushPreview(mouseLocalPos(event));
+    return false;
+  case QEvent::MouseMove:
+    if (strokeValue_) {
+      paintCells(brushCells(pos));
+      return true;
     }
     return false;
   case QEvent::MouseButtonRelease:
@@ -1528,86 +1749,51 @@ bool ViewerWindow::handleAnnotatePointer(QMouseEvent* event) {
   }
 }
 
-vtkIdType ViewerWindow::annotationCellAt(const QPointF& pos) {
-  vtkRenderer* ren = renderer_.getRenderer();
-  // The ray through a point beside the painted view would still meet the mesh.
-  if (!ren || !picker_ || !inPaintTile(pos)) {
-    return -1;
-  }
+std::vector<vtkIdType> ViewerWindow::brushCells(const QPointF& pos) {
+  // Any tile of the file aims the brush: they draw the same mesh.
   const std::array<double, 2> display = displayPoint(vtkWidget_, pos);
-  return picker_->Pick(display[0], display[1], 0.0, ren) != 0 ? picker_->GetCellId() : -1;
+  const std::optional<ProbeHit> hit = renderer_.probe(display[0], display[1]);
+  if (!hit || hit->mesh != 0) {
+    return {};
+  }
+  return growCells(renderer_.getPrimaryMesh(), hit->cell, brushRings_);
 }
 
-void ViewerWindow::paintAtWidgetPos(const QPointF& pos, int label) {
-  vtkDataSet* mesh = renderer_.getPrimaryMesh();
-  const vtkIdType cell = annotationCellAt(pos);
-  if (!mesh || !labelArray_ || cell < 0 || label < 0 ||
-      label >= static_cast<int>(labelValues_.size())) {
+void ViewerWindow::paintCells(const std::vector<vtkIdType>& ids) {
+  auto* array = labelArray(selection_->field);
+  if (!array)
     return;
-  }
-  const double value = labelValues_[static_cast<size_t>(label)];
-  std::vector<vtkIdType> ids = growCells(mesh, cell, brushRings_);
-  // A point field takes the brushed cells' points.
-  if (labelField_.association == FieldAssociation::Point) {
-    std::set<vtkIdType> points;
-    auto cellPts = vtkSmartPointer<vtkIdList>::New();
-    for (const vtkIdType c : ids) {
-      mesh->GetCellPoints(c, cellPts);
-      points.insert(cellPts->begin(), cellPts->end());
-    }
-    ids.assign(points.begin(), points.end());
-  }
-  bool changed = false;
-  for (const vtkIdType id : ids) {
-    if (id < 0 || id >= labelArray_->GetNumberOfTuples()) {
-      continue;
-    }
-    const double prev = labelArray_->GetTuple1(id);
-    if (prev == value || (std::isnan(prev) && std::isnan(value))) {
-      continue;
-    }
-    currentStroke_.emplace_back(static_cast<long long>(id), prev);
-    labelArray_->SetTuple1(id, value);
-    changed = true;
-  }
-  if (!changed) {
+  const auto association = renderer_.fields()[selection_->field].field.association;
+  if (!paintLabels(renderer_.getPrimaryMesh(), array, association, ids, *strokeValue_, stroke_))
     return;
-  }
-  labelsChanged();
-}
-
-void ViewerWindow::labelsChanged() {
-  // Fixed LUT covers every value, so edits recolor live — no LUT rebuild needed.
-  labelArray_->Modified();
-  updateRegionBorders();
-  if (renderer_.context.window) {
-    renderer_.context.window->Render();
-  }
+  if (renderer_.panes().front().shown.size() > 1)
+    updateBorders();
+  renderer_.context.window->Render();
 }
 
 void ViewerWindow::endStroke() {
-  strokeValue_.reset();
-  if (currentStroke_.empty()) {
+  const auto value = std::exchange(strokeValue_, std::nullopt);
+  if (!value || stroke_.empty())
     return;
+  const auto& analysis = renderer_.fields()[selection_->field].analysis;
+  std::optional<std::vector<Label>> labels;
+  // An integer field can acquire a new category on the first erase.
+  if (*value == 0.0 && labelEntry(analysis, 0.0) < 0) {
+    labels = analysis.labels;
+    labels->push_back({0.0, {}});
+    analysis.keepOrder(*labels);
   }
-  undoStack_.push_back(std::move(currentStroke_));
-  currentStroke_.clear();
-  if (undoStack_.size() > kMaxUndo) {
-    undoStack_.erase(undoStack_.begin());
-  }
-  annotationBar_->setUndoAvailable(true);
-  setWindowModified(true);
+  changeLabels(selection_->field, std::move(labels), std::exchange(stroke_, {}));
 }
 
-void ViewerWindow::updateBrushPreview(const QPointF& pos) {
+bool ViewerWindow::updateBrushPreview(const QPointF& pos) {
   vtkDataSet* mesh = renderer_.getPrimaryMesh();
-  const vtkIdType cell = annotationCellAt(pos); // none without a renderer
-  if (!mesh || !labelLut_ || cell < 0) {
-    clearBrushPreview();
-    return;
-  }
-
-  const std::vector<vtkIdType> ids = growCells(mesh, cell, brushRings_);
+  const auto value = brushValue(Qt::LeftButton);
+  if (!mesh || !value)
+    return clearBrushPreview();
+  const auto ids = brushCells(pos);
+  if (ids.empty())
+    return clearBrushPreview();
   auto idList = vtkSmartPointer<vtkIdList>::New();
   idList->SetNumberOfIds(static_cast<vtkIdType>(ids.size()));
   for (size_t i = 0; i < ids.size(); ++i) {
@@ -1617,7 +1803,6 @@ void ViewerWindow::updateBrushPreview(const QPointF& pos) {
   extract->SetInputData(mesh);
   extract->SetCellList(idList);
   extract->Update();
-
   if (!previewActor_) {
     previewActor_ = vtkSmartPointer<vtkActor>::New();
     auto mapper = vtkSmartPointer<vtkDataSetMapper>::New();
@@ -1627,75 +1812,48 @@ void ViewerWindow::updateBrushPreview(const QPointF& pos) {
     vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
     mapper->SetRelativeCoincidentTopologyPolygonOffsetParameters(-1.0, -6.0);
     previewActor_->SetMapper(mapper);
+    previewActor_->PickableOff();
     previewActor_->GetProperty()->SetOpacity(0.5);
     previewActor_->GetProperty()->SetLighting(false);
-    // In the maps too, where the brush is aimed by their values.
+    // In every tile of the file, where the brush is aimed by their values.
     const Pane& pane = renderer_.panes().front();
     for (size_t tile = pane.firstTile; tile < pane.firstTile + pane.tileCount; ++tile) {
       renderer_.tiles()[tile].renderer->AddActor(previewActor_);
     }
   }
   vtkDataSetMapper::SafeDownCast(previewActor_->GetMapper())->SetInputData(extract->GetOutput());
-
-  // What a left click would write.
   double rgb[3];
-  labelLut_->GetColor(labelValues_[static_cast<size_t>(
-                          strokeLabel(activeTool(), Qt::LeftButton, currentLabel_).value_or(0))],
-                      rgb);
+  renderer_.fields()[selection_->field].lut->GetColor(*value, rgb);
   previewActor_->GetProperty()->SetColor(rgb);
   previewActor_->VisibilityOn();
-  if (renderer_.context.window) {
-    renderer_.context.window->Render();
-  }
+  renderer_.context.window->Render();
+  return true;
 }
 
-void ViewerWindow::refreshBrushPreview() {
+bool ViewerWindow::refreshBrushPreview() {
   const QPoint pos = vtkWidget_->mapFromGlobal(QCursor::pos());
-  if (paintArmed() && !strokeValue_ && vtkWidget_->rect().contains(pos) &&
+  if (painting() && !strokeValue_ && vtkWidget_->rect().contains(pos) &&
       !vtkWidget_->childAt(pos)) {
-    updateBrushPreview(pos);
-  } else {
-    clearBrushPreview();
+    return updateBrushPreview(pos);
   }
+  return clearBrushPreview();
 }
 
-void ViewerWindow::clearBrushPreview() {
+bool ViewerWindow::clearBrushPreview() {
   if (previewActor_ && previewActor_->GetVisibility()) {
     previewActor_->VisibilityOff();
     if (renderer_.context.window) {
       renderer_.context.window->Render();
+      return true;
     }
   }
-}
-
-void ViewerWindow::pickLabel(int label) {
-  if (label < 1 || label >= static_cast<int>(labelValues_.size())) {
-    return;
-  }
-  currentLabel_ = label;
-  annotationBar_->setLabel(label);
-  refreshBrushPreview();
+  return false;
 }
 
 void ViewerWindow::setBrushRings(int rings) {
-  brushRings_ = std::clamp(rings, 0, AnnotationBar::kMaxBrushRings);
-  annotationBar_->setBrushRings(brushRings_);
+  brushRings_ = std::clamp(rings, 0, BrushBar::kMaxRings);
+  brushBar_->setRings(brushRings_);
   refreshBrushPreview();
-}
-
-void ViewerWindow::undoStroke() {
-  if (!labelArray_ || undoStack_.empty() || strokeValue_) {
-    return;
-  }
-  for (const auto& [id, prev] : undoStack_.back()) {
-    if (id >= 0 && id < labelArray_->GetNumberOfTuples()) {
-      labelArray_->SetTuple1(static_cast<vtkIdType>(id), prev);
-    }
-  }
-  undoStack_.pop_back();
-  annotationBar_->setUndoAvailable(!undoStack_.empty());
-  setWindowModified(true);
-  labelsChanged();
 }
 
 QString ViewerWindow::inPlacePath() const {
@@ -1743,19 +1901,16 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
   if (resultMesh_ && *resultMesh_ != index && isWindowModified() && !saveMesh(SaveMode::InPlace))
     return;
 
-  annotateAction_->setChecked(false);
+  endStroke();
+  selection_.reset();
+  beforeAnnotation_.reset();
   menu_->dismiss();
   palette_->dismiss();
   unpin();
   hideProbe();
-  labelArray_ = nullptr;
-  picker_ = nullptr;
   previewActor_ = nullptr;
   regionBorders_.reset();
-  compareFields_.clear();
-  undoStack_.clear();
-  if (annotationBar_)
-    annotationBar_->setUndoAvailable(false);
+  undo_.clear();
 
   for (auto& ui : paneUi_) {
     delete ui.label;
@@ -1777,8 +1932,8 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
     if (index == load_.temporalMesh) {
       temporal_.reset();
       load_.temporal.reset();
-      annotateAction_->setEnabled(load_.meshes.groups.size() == 1);
-      annotateAction_->setToolTip(railToolTip(annotateAction_));
+      brushAction_->setEnabled(paintable());
+      brushAction_->setToolTip(railToolTip(brushAction_));
       vtkWidget_->setMinimumSize(0, 0);
     }
   }
@@ -1792,19 +1947,17 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
   setWindowFilePath({});
   setupWindowTitle();
   setWindowModified(true);
-  saveKeys_.front()->setText("Save result");
-  saveKeys_.back()->setText("Save result as…");
-  syncAnnotateKeys();
+  save_->setText("Save result");
+  saveAs_->setText("Save result as…");
 
   vtkSmartPointer<vtkCamera> camera = renderer_.getRenderer()->GetActiveCamera();
   setupPanes(field);
+  syncLayoutMetrics();
   renderer_.getRenderer()->GetActiveCamera()->DeepCopy(camera);
   if (linkAction_)
     linkAction_->setChecked(renderer_.fieldsLinked());
   syncVectors();
-  syncLayoutMetrics();
-  panesChanged();
-  vtkWidget_->renderWindow()->Render();
+  syncBrush();
   vtkWidget_->setFocus();
 }
 
@@ -1855,7 +2008,7 @@ bool ViewerWindow::saveMesh(SaveMode mode) {
     }
     const QString filter = poly ? QStringLiteral("VTK PolyData (*.vtp)")
                                 : QStringLiteral("VTK UnstructuredGrid (*.vtu)");
-    path = QFileDialog::getSaveFileName(this, "Save annotations", suggested, filter);
+    path = QFileDialog::getSaveFileName(this, "Save labels", suggested, filter);
   }
   if (path.isEmpty())
     return false;
@@ -1879,158 +2032,12 @@ bool ViewerWindow::saveMesh(SaveMode mode) {
     setWindowFilePath(path);
     setupWindowTitle();
   }
+  for (auto& edit : undo_)
+    edit.wasClean = false;
   setWindowModified(false);
+  syncBrush(); // the legends' Save goes
   notice_->post(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
   return true;
-}
-
-void ViewerWindow::syncAnnotateKeys() {
-  for (QAction* key : saveKeys_)
-    key->setEnabled(annotating_ || resultMesh_);
-  for (QAction* key : annotateKeys_) {
-    key->setEnabled(annotating_);
-  }
-}
-
-std::vector<size_t> ViewerWindow::compareCandidates() const {
-  std::vector<size_t> fields = renderer_.panes().front().fields;
-  if (const auto painted = renderer_.findField(labelField_)) {
-    fields.erase(std::remove(fields.begin(), fields.end(), *painted), fields.end());
-  }
-  return fields;
-}
-
-void ViewerWindow::setCompareMaps(size_t count) {
-  const std::vector<size_t> candidates = compareCandidates();
-  const auto offered = [&candidates](size_t field) {
-    return std::find(candidates.begin(), candidates.end(), field) != candidates.end();
-  };
-  std::vector<size_t>& fields = compareFields_;
-  fields.erase(std::remove_if(fields.begin(),
-                              fields.end(),
-                              [&offered](size_t field) { return !offered(field); }),
-               fields.end());
-  compareCount_ = std::min({count, kMaxReferences, candidates.size()});
-  // A new map shows the field the view showed before annotating, then the file's next ones.
-  const Pane& pane = renderer_.panes().front();
-  std::vector<size_t> order;
-  if (pane.first >= 0) {
-    order.push_back(pane.fields[static_cast<size_t>(pane.first)]);
-  }
-  order.insert(order.end(), candidates.begin(), candidates.end());
-  for (const size_t field : order) {
-    if (fields.size() < compareCount_ && offered(field) &&
-        std::find(fields.begin(), fields.end(), field) == fields.end()) {
-      fields.push_back(field);
-    }
-  }
-  applyCompare();
-}
-
-void ViewerWindow::applyCompare() {
-  std::vector<size_t> shown;
-  if (annotating_) {
-    shown.assign(compareFields_.begin(),
-                 compareFields_.begin() + static_cast<std::ptrdiff_t>(compareCount_));
-  }
-  // Finding the surface's faces walks the whole mesh, so only once maps show.
-  if (!shown.empty() && !regionBorders_) {
-    regionBorders_ = std::make_unique<RegionBorders>(renderer_.getPrimaryMesh());
-  }
-  updateRegionBorders();
-  renderer_.setReferenceOutline(shown.empty() ? nullptr : regionBorders_->lines());
-  if (renderer_.panes().front().references != shown) {
-    renderer_.setReferences(0, std::move(shown));
-    // The painted view's half frames the meshes again, unless the camera moved.
-    renderer_.refitCameraIfUntouched();
-    if (renderer_.context.window) {
-      renderer_.context.window->Render();
-    }
-  }
-  if (annotationBar_) {
-    annotationBar_->setCompareMaps(
-        static_cast<int>(compareCount_),
-        static_cast<int>(std::min(kMaxReferences, compareCandidates().size())));
-  }
-}
-
-void ViewerWindow::updateRegionBorders() {
-  if (regionBorders_ && annotating_ && compareCount_ > 0 && labelArray_) {
-    regionBorders_->update(labelArray_, labelField_.association);
-  }
-}
-
-void ViewerWindow::openCompareList(size_t slot) {
-  if (!annotating_ || slot >= compareCount_) {
-    return;
-  }
-  const std::vector<size_t> fields = compareCandidates();
-  std::vector<SearchItem> items;
-  for (const size_t field : fields) {
-    const SceneField& scene = renderer_.fields()[field];
-    SearchItem item;
-    item.text = overlay::fromView(scene.field.name);
-    item.detail = legendSubtitle(scene.field.association, scene.analysis);
-    item.current = compareFields_[slot] == field;
-    items.push_back(std::move(item));
-  }
-  openList(compareChips_[slot], items, [this, slot, fields](int row) {
-    if (row < 0 || static_cast<size_t>(row) >= fields.size() || slot >= compareFields_.size()) {
-      return;
-    }
-    // A field another map shows trades places with this one's.
-    const size_t field = fields[static_cast<size_t>(row)];
-    const auto other = std::find(compareFields_.begin(), compareFields_.end(), field);
-    if (other != compareFields_.end()) {
-      *other = compareFields_[slot];
-    }
-    compareFields_[slot] = field;
-    applyCompare();
-    panesChanged();
-  });
-}
-
-// Each map's chip at the top right of its tile, below the annotation bar where they meet,
-// and a line left of the maps and between them.
-void ViewerWindow::layoutCompareOverlays() {
-  const Pane& pane = renderer_.panes().front();
-  for (size_t slot = 0; slot < compareChips_.size(); ++slot) {
-    FieldChip* chip = compareChips_[slot];
-    QWidget* divider = compareDividers_[slot];
-    const size_t index = pane.firstTile + 1 + slot;
-    const bool shown = annotating_ && index < pane.firstTile + pane.tileCount &&
-                       renderer_.tiles()[index].reference;
-    divider->setVisible(shown);
-    if (!shown) {
-      chip->hide();
-      continue;
-    }
-    const Tile& tile = renderer_.tiles()[index];
-    const QRect view = viewportRect(vtkWidget_, tile.viewport);
-    const QRect all = viewportRect(vtkWidget_, pane.viewport);
-    divider->setGeometry(slot == 0 ? QRect(view.left(), all.top(), 1, all.height())
-                                   : QRect(view.left(), view.top(), view.width(), 1));
-    divider->lower();
-
-    const SceneField& field = renderer_.fields()[*tile.field];
-    chip->setField(overlay::fromView(field.field.name),
-                   legendSubtitle(field.field.association, field.analysis));
-    const QRect area = view.adjusted(
-        kFacetLegendMargin, kFacetLegendMargin, -kFacetLegendMargin, -kFacetLegendMargin);
-    const QSize size = chip->fitWidth(std::max(0, area.width()));
-    QRect place(QPoint(area.right() + 1 - size.width(), area.top()), size);
-    if (!annotationBar_->isHidden() && place.intersects(annotationBar_->geometry())) {
-      place.moveTop(annotationBar_->geometry().bottom() + 1 + kOverlayGap);
-    }
-    chip->setGeometry(place);
-    chip->setVisible(area.contains(place));
-  }
-}
-
-bool ViewerWindow::inPaintTile(const QPointF& pos) const {
-  vtkRenderer* ren = renderer_.getRenderer();
-  const std::array<double, 2> display = displayPoint(vtkWidget_, pos);
-  return ren && ren->IsInViewport(static_cast<int>(display[0]), static_cast<int>(display[1]));
 }
 
 void ViewerWindow::closeEvent(QCloseEvent* event) {
@@ -2064,59 +2071,137 @@ void ViewerWindow::setActivePane(size_t pane) {
   for (size_t index = 0; index < paneUi_.size(); ++index) {
     syncPager(index);
   }
-  syncSplitAction();
   syncColorPanel();
 }
 
+namespace {
+int pageCount(const Pane& pane) {
+  return static_cast<int>((pane.fields.size() + kMaxTiles - 1) / kMaxTiles);
+}
+} // namespace
+
 void ViewerWindow::stepPane(size_t pane, int step) {
-  // The labels stay on view while annotating; leaving shows the field again.
-  if (annotating_) {
+  if (annotating())
+    return;
+  const Pane& target = renderer_.panes()[pane];
+  if (const int page = paneUi_[pane].page) {
+    const int pages = pageCount(target);
+    showPage(pane, (page - 1 + step + pages) % pages + 1);
     return;
   }
+  // Several fields are a set chosen from the list, with no next one.
+  if (target.shown.size() > 1) {
+    return;
+  }
+  // Plain geometry, then each field, wrapping both ways.
+  const int count = static_cast<int>(target.fields.size()) + 1;
+  const int position = ((shownPosition(target) + 1 + step) % count + count) % count;
+  showFields(pane,
+             position == 0 ? std::vector<size_t>{}
+                           : std::vector<size_t>{target.fields[static_cast<size_t>(position) - 1]});
+}
+
+bool ViewerWindow::exploded(size_t pane) const {
+  const Pane& target = renderer_.panes()[pane];
+  return paneUi_[pane].page || target.shown.size() == target.fields.size();
+}
+
+void ViewerWindow::cycleComparisons() {
+  const Pane& pane = renderer_.panes().front();
+  constexpr size_t maxComparisons = 3;
+  const size_t count = pane.shown.size() % std::min(pane.fields.size(), maxComparisons + 1);
+  std::vector<size_t> fields{selection_->field};
+  for (const auto* choices : {&pane.shown, &std::as_const(*beforeAnnotation_), &pane.fields}) {
+    for (size_t field : *choices) {
+      if (fields.size() > count)
+        break;
+      if (std::find(fields.begin(), fields.end(), field) == fields.end())
+        fields.push_back(field);
+    }
+  }
+  showFields(0, fields);
+}
+
+void ViewerWindow::explode(size_t pane) {
+  const Pane& target = renderer_.panes()[pane];
+  if (target.fields.size() < 2)
+    return;
+  if (exploded(pane))
+    showFields(pane, {target.shown.front()});
+  else
+    showPage(pane, 1);
+}
+
+void ViewerWindow::showPage(size_t pane, int page) {
+  const auto& fields = renderer_.panes()[pane].fields;
+  const size_t start = static_cast<size_t>(page - 1) * kMaxTiles;
+  const auto begin = fields.begin() + static_cast<std::ptrdiff_t>(start);
+  const auto end =
+      fields.begin() + static_cast<std::ptrdiff_t>(std::min(fields.size(), start + kMaxTiles));
+  showFields(pane, {begin, end}, fields.size() > kMaxTiles ? page : 0);
+}
+
+void ViewerWindow::showFields(size_t pane, const std::vector<size_t>& fields, int page) {
+  endStroke();
+  // A draft belongs to the field that opened it, not to the next occupant of its tile.
+  for (auto* legend : legends_)
+    legend->cancelLabelEdit();
   setActivePane(pane);
-  renderer_.stepPane(pane, step);
+  renderer_.showFields(pane, fields);
+  const auto& panes = renderer_.panes();
+  if (annotating()) {
+    // Comparisons are temporary. Preserve the page we will return to.
+    const auto& shown = panes.front().shown;
+    if (std::find(shown.begin(), shown.end(), selection_->field) == shown.end()) {
+      beforeAnnotation_.reset();
+      paneUi_.front().page = 0;
+    }
+    syncBrush();
+    return;
+  }
+  for (size_t i = 0; i < panes.size(); ++i) {
+    if (i != pane && !renderer_.fieldsLinked())
+      continue;
+    // A linked file with none of the requested fields kept its tiles and its page.
+    const auto& shown = panes[i].shown;
+    if (!shown.empty() && std::find(fields.begin(), fields.end(), shown.front()) == fields.end())
+      continue;
+    paneUi_[i].page = page && panes[i].fields == panes[pane].fields ? page : 0;
+  }
   panesChanged();
 }
 
-void ViewerWindow::showField(size_t pane, int position) {
-  if (annotating_) {
-    return;
+void ViewerWindow::moveTile(size_t tile, const QPoint& pos) {
+  const Tile& moved = renderer_.tiles()[tile];
+  const std::array<double, 2> display = displayPoint(vtkWidget_, pos);
+  const int* size = vtkWidget_->renderWindow()->GetSize();
+  const double x = display[0] / std::max(1, size[0]);
+  const double y = display[1] / std::max(1, size[1]);
+  std::vector<size_t> fields = renderer_.panes()[moved.pane].shown;
+  const size_t first = renderer_.panes()[moved.pane].firstTile;
+  for (size_t other = first; other < first + fields.size(); ++other) {
+    const double* viewport = renderer_.tiles()[other].viewport;
+    if (other != tile && x >= viewport[0] && x < viewport[2] && y >= viewport[1] &&
+        y < viewport[3]) {
+      std::swap(fields[tile - first], fields[other - first]);
+      showFields(moved.pane, fields);
+      return;
+    }
   }
-  setActivePane(pane);
-  renderer_.showField(pane, position);
-  panesChanged();
-}
-
-void ViewerWindow::setPaneSplit(size_t pane, bool split) {
-  // Annotation paints in the pane's one tile.
-  if (!annotating_) {
-    setActivePane(pane);
-    renderer_.setPaneMode(pane, split ? PaneMode::Split : PaneMode::Single);
-  }
-  panesChanged();
 }
 
 void ViewerWindow::showPaneMenu(size_t pane, const QPoint& globalPos) {
+  if (!linkAction_ && !paneUi_[pane].pager) {
+    return;
+  }
   setActivePane(pane);
   std::vector<MenuItem> items;
-  const auto add = [&items](QAction* action) {
-    SearchItem row;
-    row.text = action->text();
-    row.shortcut = action->shortcut().toString(QKeySequence::NativeText);
-    row.current = action->isChecked();
-    row.enabled = action->isEnabled();
-    items.push_back({row, [action]() { action->trigger(); }});
-  };
-  add(splitAction_);
   if (paneUi_[pane].pager) {
-    SearchItem choose;
-    choose.text = QStringLiteral("Choose field…");
-    choose.enabled = !annotating_;
-    items.push_back({choose, [this, pane]() { openFieldList(pane); }});
+    items.push_back(actionItem(fieldsAction_));
+    items.push_back(actionItem(explodeAction_));
   }
-  if (linkAction_) {
-    add(linkAction_);
-  }
+  if (linkAction_)
+    items.push_back(actionItem(linkAction_));
   menu_->openAt(globalPos, std::move(items));
 }
 
@@ -2128,7 +2213,6 @@ void ViewerWindow::panesChanged() {
   for (size_t pane = 0; pane < paneUi_.size(); ++pane) {
     syncPager(pane);
   }
-  syncSplitAction();
   syncColorPanel();
   layoutOverlays();
   refreshProbe();
@@ -2159,39 +2243,52 @@ void ViewerWindow::syncPager(size_t index) {
     return;
   }
   const Pane& pane = renderer_.panes()[index];
-  const bool split = pane.mode == PaneMode::Split;
-  pager->setSplit(split);
   pager->setActive(paneUi_.size() > 1 && index == activePane_);
-  pager->setStepNames(split ? QStringLiteral("Previous page") : QStringLiteral("Previous field"),
-                      split ? QStringLiteral("Next page") : QStringLiteral("Next field"));
-  if (!split) {
-    const SearchItem item = fieldItem(index, pane.first);
-    pager->setPage(item.text, item.detail, pane.first + 1, static_cast<int>(pane.fields.size()));
+  pager->setExploded(exploded(index), pane.fields.size() > 1);
+  const int page = paneUi_[index].page;
+  if (!page && pane.shown.size() <= 1) {
+    const int position = shownPosition(pane);
+    const SearchItem item = fieldItem(index, position);
+    pager->setPage(item.text, item.detail, position + 1, static_cast<int>(pane.fields.size()));
     return;
   }
-  const auto first = static_cast<size_t>(pane.first);
   QStringList names;
-  for (size_t position = first; position < first + pane.shownCount(); ++position) {
-    names << overlay::fromView(renderer_.fields()[pane.fields[position]].field.name);
+  for (const size_t field : pane.shown) {
+    names << overlay::fromView(renderer_.fields()[field].field.name);
   }
-  pager->setPage(facetPageLabel(first, pane.shownCount(), pane.fields.size()),
-                 names.join(QStringLiteral(", ")),
-                 static_cast<int>(pane.page()) + 1,
-                 static_cast<int>(pane.pageCount()));
+  pager->setPage(
+      page ? QStringLiteral("Field page")
+           : QStringLiteral("%1 fields of %2").arg(pane.shown.size()).arg(pane.fields.size()),
+      names.join(QStringLiteral(", ")),
+      page,
+      page ? pageCount(pane) : 0);
 }
 
 void ViewerWindow::syncLegend(size_t index) {
   const Tile& tile = renderer_.tiles()[index];
   ColorBarWidget* legend = legends_[index];
-  // While annotating, the bar's swatches are the painted view's legend.
-  const bool show = tile.shown && tile.field && (!annotating_ || tile.reference);
+  const bool show = tile.shown && tile.field;
   legend->setVisible(show);
   if (!show) {
     return;
   }
-  const SceneField& field = renderer_.fields()[*tile.field];
-  // A tile among others keeps its line short.
-  const bool single = renderer_.panes()[tile.pane].mode == PaneMode::Single && !tile.reference;
+  const size_t shown = *tile.field;
+  const SceneField& field = renderer_.fields()[shown];
+  // A tile among others keeps its line short, and can be moved and taken off.
+  const bool single = renderer_.panes()[tile.pane].shown.size() <= 1;
+  legend->setArrangeable(!single);
+  // The legend edits labels even when the bar handles Undo and Save.
+  const bool editable = labelsEditable(shown);
+  legend->setEditable(
+      editable
+          ? [this, shown](int entry, const QString& text) { return checkLabel(shown, entry, text); }
+          : std::function<LabelCheck(int, const QString&)>());
+  const int selected = editable && selection_ && selection_->field == shown
+                           ? labelEntry(field.analysis, selection_->value)
+                           : -1;
+  legend->setSelectedLabel(selected, annotating() && selected >= 0);
+  legend->setUnsaved(editable && !annotating() && !undo_.empty(),
+                     editable && !annotating() && isWindowModified());
   legend->setTitle(overlay::fromView(field.field.name));
   legend->setSubtitle(legendSubtitle(
       single ? std::optional<FieldAssociation>(field.field.association) : std::nullopt,
@@ -2199,25 +2296,20 @@ void ViewerWindow::syncLegend(size_t index) {
   legend->setRange(field.globalRange[0], field.globalRange[1]);
   legend->setColormap(field.analysis.colormap);
   if (field.analysis.categorical) {
-    legend->setCategorical(categoricalEntries(field.lut, field.analysis));
+    auto entries = categoricalEntries(field.lut, field.analysis);
+    if (annotating() && selected >= 0) {
+      assignShortcuts(entries, field.analysis.labels);
+      QString title = overlay::fromView(field.field.name);
+      if (load_.meshes.meshes.size() > 1)
+        title = QStringLiteral("Part 1 · ") + title;
+      brushBar_->setTarget(title, renderer_.panes()[tile.pane].fields.size() > 1, !single);
+    }
+    legend->setCategorical(std::move(entries));
     legend->setPalettes(paletteOptions(field.analysis), paletteId(field.analysis.coloring));
   } else {
     legend->clearCategorical();
     legend->setClipRange(field.clipRange[0], field.clipRange[1]);
   }
-}
-
-void ViewerWindow::syncSplitAction() {
-  const Pane& pane = renderer_.panes()[activePane_];
-  QString unavailable;
-  if (annotating_) {
-    unavailable = QStringLiteral("Split view: not available while annotating");
-  } else if (pane.fields.empty()) {
-    unavailable = QStringLiteral("Split view: no field to show");
-  }
-  splitAction_->setChecked(pane.mode == PaneMode::Split);
-  splitAction_->setEnabled(unavailable.isEmpty());
-  splitAction_->setToolTip(unavailable.isEmpty() ? railToolTip(splitAction_) : unavailable);
 }
 
 void ViewerWindow::syncLayoutMetrics() {
@@ -2289,51 +2381,99 @@ void ViewerWindow::streamShownFields() {
   }
 }
 
+int ViewerWindow::shownPosition(const Pane& pane) {
+  if (pane.shown.empty()) {
+    return -1;
+  }
+  return static_cast<int>(std::distance(
+      pane.fields.begin(), std::find(pane.fields.begin(), pane.fields.end(), pane.shown.front())));
+}
+
 SearchItem ViewerWindow::fieldItem(size_t index, int position) const {
   const Pane& pane = renderer_.panes()[index];
   SearchItem item;
   if (position < 0) {
     item.text = QStringLiteral("Geometry");
     item.detail = QStringLiteral("Part colors");
-    item.current = pane.first < 0;
+    item.current = pane.shown.empty();
     return item;
   }
-  const SceneField& field = renderer_.fields()[pane.fields[static_cast<size_t>(position)]];
-  item.text = overlay::fromView(field.field.name);
-  item.detail = legendSubtitle(field.field.association, field.analysis);
-  item.current = pane.first >= 0 && position >= pane.first &&
-                 position < pane.first + static_cast<int>(pane.shownCount());
+  const size_t field = pane.fields[static_cast<size_t>(position)];
+  const SceneField& scene = renderer_.fields()[field];
+  item.text = overlay::fromView(scene.field.name);
+  item.detail = legendSubtitle(scene.field.association, scene.analysis);
+  item.current = std::find(pane.shown.begin(), pane.shown.end(), field) != pane.shown.end();
   return item;
 }
 
+// Every field of the pane with a box: the name shows that field alone, the box adds its
+// tile to the ones shown or takes it off, and the view follows while the list stays open.
 void ViewerWindow::openFieldList(size_t index) {
-  ScalarPager* pager = paneUi_[index].pager;
-  if (!pager || annotating_) {
+  const ScalarPager* pager = paneUi_[index].pager;
+  if (!pager) {
     return;
   }
   setActivePane(index);
-  const Pane& pane = renderer_.panes()[index];
-  std::vector<SearchItem> items;
-  for (int position = pane.mode == PaneMode::Single ? -1 : 0;
-       position < static_cast<int>(pane.fields.size());
-       ++position) {
-    items.push_back(fieldItem(index, position));
-  }
-  openList(pager, items, [this, index](int row) {
-    const bool single = renderer_.panes()[index].mode == PaneMode::Single;
-    showField(index, single ? row - 1 : row);
-  });
-}
-
-void ViewerWindow::openList(QWidget* anchor,
-                            const std::vector<SearchItem>& items,
-                            std::function<void(int)> choose) {
   hideProbe();
+  const Pane& pane = renderer_.panes()[index];
   std::vector<MenuItem> rows;
-  for (size_t row = 0; row < items.size(); ++row) {
-    rows.push_back({items[row], [choose, row]() { choose(static_cast<int>(row)); }});
+  SearchItem geometry = fieldItem(index, -1);
+  if (annotating()) {
+    geometry.text = "No comparison";
+    geometry.detail.clear();
   }
-  menu_->open(globalRect(anchor), MenuSide::Over, std::move(rows), QStringLiteral("Search fields"));
+  geometry.current = false; // no checked box says so, and keeps saying so as boxes change
+  const auto select = [this, index](std::vector<size_t> fields) {
+    if (annotating())
+      fields.insert(fields.begin(), selection_->field);
+    showFields(index, fields);
+  };
+  rows.push_back({geometry, [select]() { select({}); }});
+  for (size_t position = 0; position < pane.fields.size(); ++position) {
+    const size_t field = pane.fields[position];
+    SearchItem row = fieldItem(index, static_cast<int>(position));
+    if (annotating() && field == selection_->field) {
+      row.enabled = false;
+      row.detail = "Annotating";
+      rows.push_back({row, {}});
+      continue;
+    }
+    row.checked = std::exchange(row.current, false);
+    rows.push_back({row,
+                    [select, field]() { select({field}); },
+                    [this, index, field]() {
+                      const Pane& target = renderer_.panes()[index];
+                      std::vector<size_t> shown = target.shown;
+                      const auto at = std::find(shown.begin(), shown.end(), field);
+                      if (at != shown.end()) {
+                        shown.erase(at);
+                      } else if (shown.size() < target.tileCount) {
+                        shown.push_back(field);
+                      } else {
+                        notice_->post(
+                            QStringLiteral("A file shows %1 fields at most").arg(kMaxTiles),
+                            NoticeKind::Info);
+                        return false;
+                      }
+                      showFields(index, shown);
+                      const std::vector<size_t>& now = renderer_.panes()[index].shown;
+                      return std::find(now.begin(), now.end(), field) != now.end();
+                    }});
+  }
+  menu_->open(annotating() ? brushBar_->compareAnchor() : globalRect(pager),
+              MenuSide::Over,
+              std::move(rows),
+              annotating() ? QStringLiteral("Compare fields") : QStringLiteral("Search fields"));
+  menu_->offerMatches(QStringLiteral("Show only these %1"),
+                      static_cast<int>(pane.tileCount) - (annotating() ? 1 : 0),
+                      [this, index, select](const std::vector<int>& chosen) {
+                        const Pane& target = renderer_.panes()[index];
+                        std::vector<size_t> fields;
+                        for (const int row : chosen) {
+                          fields.push_back(target.fields[static_cast<size_t>(row) - 1]);
+                        }
+                        select(std::move(fields));
+                      });
 }
 
 void ViewerWindow::togglePalette() {
@@ -2349,17 +2489,15 @@ void ViewerWindow::togglePalette() {
 std::vector<MenuItem> ViewerWindow::paletteItems() {
   std::vector<MenuItem> items;
   const Pane& pane = renderer_.panes()[activePane_];
-  for (int position = pane.mode == PaneMode::Single ? -1 : 0;
-       !pane.fields.empty() && position < static_cast<int>(pane.fields.size());
+  for (int position = -1; !pane.fields.empty() && position < static_cast<int>(pane.fields.size());
        ++position) {
     SearchItem row = fieldItem(activePane_, position);
     row.group = QStringLiteral("Fields");
-    row.enabled = !annotating_;
-    if (annotating_) {
-      row.toolTip = QStringLiteral("Fields: not available while annotating");
+    std::vector<size_t> fields;
+    if (position >= 0) {
+      fields.push_back(pane.fields[static_cast<size_t>(position)]);
     }
-    items.push_back(
-        {row, [this, active = activePane_, position]() { showField(active, position); }});
+    items.push_back({row, [this, active = activePane_, fields]() { showFields(active, fields); }});
   }
   const std::optional<size_t> field = colorField();
   if (field && renderer_.fields()[*field].analysis.categorical) {
@@ -2395,27 +2533,17 @@ std::vector<MenuItem> ViewerWindow::paletteItems() {
   for (QAction* action : commands) {
     if (action->text().isEmpty())
       continue;
-    SearchItem row;
-    row.text = action->text();
-    row.shortcut = action->shortcut().toString(QKeySequence::NativeText);
-    row.current = action->isChecked();
-    row.group = QStringLiteral("Commands");
-    row.icon = action->icon();
-    row.enabled = action->isEnabled();
-    if (!row.enabled) {
-      row.toolTip = action->toolTip(); // says why
-    }
-    items.push_back({row, [action]() { action->trigger(); }});
+    items.push_back(actionItem(action, QStringLiteral("Commands")));
   }
   return items;
 }
 
 std::optional<size_t> ViewerWindow::colorField() const {
   const Pane& pane = renderer_.panes()[activePane_];
-  if (annotating_ || pane.mode != PaneMode::Single || pane.first < 0) {
+  if (pane.shown.size() != 1) {
     return std::nullopt;
   }
-  return pane.fields[static_cast<size_t>(pane.first)];
+  return pane.shown.front();
 }
 
 void ViewerWindow::chooseColormap(size_t field, const std::string& id, bool reversed) {
@@ -2461,9 +2589,7 @@ void ViewerWindow::syncColorPanel() {
   if (!field) {
     const Pane& pane = renderer_.panes()[activePane_];
     QString unavailable = QStringLiteral("Color: no field shown");
-    if (annotating_) {
-      unavailable = QStringLiteral("Color: not available while annotating");
-    } else if (pane.mode == PaneMode::Split) {
+    if (pane.shown.size() > 1) {
       unavailable = QStringLiteral("Color: click a legend gradient or category swatch");
     }
     colorAction_->setEnabled(false);
@@ -2605,7 +2731,7 @@ void ViewerWindow::buildRail() {
   probeAction_ = addTool(Lucide::Crosshair, QStringLiteral("Probe"), QKeySequence(Qt::Key_P));
   probeAction_->setCheckable(true);
   QObject::connect(probeAction_, &QAction::toggled, this, [this](bool on) {
-    if (!paintArmed()) {
+    if (!painting()) {
       vtkWidget_->setCursor(sceneCursor());
     }
     if (!on) {
@@ -2615,27 +2741,19 @@ void ViewerWindow::buildRail() {
     }
     // Read what is already under the pointer, e.g. after pressing P over a mesh.
     const QPoint pos = vtkWidget_->mapFromGlobal(QCursor::pos());
-    if (!paintArmed() && vtkWidget_->rect().contains(pos) && !vtkWidget_->childAt(pos)) {
+    if (!painting() && vtkWidget_->rect().contains(pos) && !vtkWidget_->childAt(pos)) {
       requestProbe(pos);
     }
   });
 
-  // A mode like Probe: a panel may open while it is on.
-  annotateAction_ = addTool(Lucide::Brush, QStringLiteral("Annotate"), QKeySequence(Qt::Key_B));
-  annotateAction_->setCheckable(true);
-  QString annotateUnavailable;
-  if (load_.meshes.groups.size() != 1) {
-    annotateUnavailable = QStringLiteral("Annotate: needs a single file");
-  } else if (temporal_ && temporal_->playable()) {
-    // A frame replaces the mesh's arrays, labels included.
-    annotateUnavailable = QStringLiteral("Annotate: not available for a time series");
-  }
-  if (!annotateUnavailable.isEmpty()) {
-    annotateAction_->setEnabled(false);
-    annotateAction_->setToolTip(annotateUnavailable);
-  }
-  QObject::connect(
-      annotateAction_, &QAction::toggled, this, [this](bool on) { setAnnotating(on); });
+  brushAction_ = addTool(Lucide::Brush, QStringLiteral("Annotate"), QKeySequence(Qt::Key_B));
+  brushAction_->setCheckable(true);
+  brushAction_->setEnabled(paintable());
+  if (!paintable())
+    brushAction_->setToolTip(playbackBar_
+                                 ? QStringLiteral("Annotation is unavailable during playback")
+                                 : QStringLiteral("Annotation needs a single file"));
+  connect(brushAction_, &QAction::triggered, this, &ViewerWindow::toggleBrush);
   const auto shortcut = [this](const QKeySequence& key, auto handler) {
     auto* action = new QAction(this);
     action->setShortcut(key);
@@ -2643,29 +2761,68 @@ void ViewerWindow::buildRail() {
     QObject::connect(action, &QAction::triggered, this, handler);
     return action;
   };
-  for (int label = 1; label <= kNumLabels; ++label) {
-    annotateKeys_.push_back(
-        shortcut(QKeySequence(Qt::Key_0 + label), [this, label]() { pickLabel(label); }));
-  }
   // '=' and '_' so the brush keys need no Shift.
   for (const auto key : {Qt::Key_Plus, Qt::Key_Equal, Qt::Key_Minus, Qt::Key_Underscore}) {
     const int step = key == Qt::Key_Plus || key == Qt::Key_Equal ? 1 : -1;
-    annotateKeys_.push_back(
+    brushKeys_.push_back(
         shortcut(QKeySequence(key), [this, step]() { setBrushRings(brushRings_ + step); }));
+  }
+  brushKeys_.push_back(shortcut(QKeySequence(Qt::Key_F2), [this]() {
+    if (strokeValue_)
+      return;
+    if (ColorBarWidget* legend = annotationLegend()) {
+      legend->editLabel(
+          labelEntry(renderer_.fields()[selection_->field].analysis, selection_->value), false);
+    }
+  }));
+  for (const int step : {-1, 1}) {
+    brushKeys_.push_back(
+        shortcut(QKeySequence(Qt::ALT | (step < 0 ? Qt::Key_Up : Qt::Key_Down)), [this, step]() {
+          if (annotating()) {
+            const int entry =
+                labelEntry(renderer_.fields()[selection_->field].analysis, selection_->value);
+            moveLabel(selection_->field, entry, entry + step);
+          }
+        }));
+  }
+  for (const auto key : {Qt::Key_Backspace, Qt::Key_Delete}) {
+    brushKeys_.push_back(shortcut(QKeySequence(key), [this]() {
+      if (annotating()) {
+        removeLabel(selection_->field, selection_->value);
+      }
+    }));
   }
   // Spell out both shortcuts because QKeySequence::SaveAs is empty on Windows.
   constexpr int save = static_cast<int>(Qt::CTRL) | Qt::Key_S;
-  saveKeys_.push_back(shortcut(QKeySequence(save), [this]() { saveMesh(SaveMode::InPlace); }));
-  saveKeys_.push_back(shortcut(QKeySequence(save | static_cast<int>(Qt::SHIFT)),
-                               [this]() { saveMesh(SaveMode::NewFile); }));
-  // T splits a pane outside annotation and steps through compare maps inside it.
-  annotateKeys_.push_back(shortcut(QKeySequence(Qt::Key_T), [this]() {
-    setCompareMaps((compareCount_ + 1) %
-                   (std::min(kMaxReferences, compareCandidates().size()) + 1));
-    panesChanged();
-  }));
-  annotateKeys_.push_back(shortcut(QKeySequence(QKeySequence::Undo), [this]() { undoStroke(); }));
-  syncAnnotateKeys();
+  save_ = shortcut(QKeySequence(save), [this]() { saveMesh(SaveMode::InPlace); });
+  saveAs_ = shortcut(QKeySequence(save | static_cast<int>(Qt::SHIFT)),
+                     [this]() { saveMesh(SaveMode::NewFile); });
+  undoKey_ = shortcut(QKeySequence(QKeySequence::Undo), [this]() { undoLabels(); });
+  undoKey_->setText("Undo");
+  save_->setText("Save");
+  saveAs_->setText("Save as…");
+  syncEditActions();
+  brushBar_ = new BrushBar(undoKey_, save_, saveAs_, vtkWidget_);
+  brushBar_->setRings(brushRings_);
+  brushBar_->hide();
+  const QString undo = QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText);
+  keyHints_ =
+      new KeyHints({{{QStringLiteral("A"), QStringLiteral("J")}, QStringLiteral("hold to paint")},
+                    {{QStringLiteral("E"), QStringLiteral("K")}, QStringLiteral("hold to erase")},
+                    {{QStringLiteral("1–9")}, QStringLiteral("pick label")},
+                    {{QStringLiteral("+"), QStringLiteral("−")}, QStringLiteral("brush")},
+                    {{QStringLiteral("T")}, QStringLiteral("compare")},
+                    {{undo}, QStringLiteral("undo")}},
+                   vtkWidget_);
+  keyHints_->hide();
+  connect(brushBar_, &BrushBar::ringsChosen, this, &ViewerWindow::setBrushRings);
+  connect(brushBar_, &BrushBar::toolChanged, this, &ViewerWindow::updateTool);
+  connect(brushBar_, &BrushBar::digitPressed, this, [this](int digit) {
+    if (auto* legend = annotationLegend())
+      legend->chooseShortcut(digit);
+  });
+  connect(brushBar_, &BrushBar::compareRequested, this, [this]() { openFieldList(0); });
+  connect(brushBar_, &BrushBar::leaveRequested, this, &ViewerWindow::toggleBrush);
 
   vectorsAction_ = addTool(Lucide::Wind, QStringLiteral("Vector glyphs"), QKeySequence(Qt::Key_V));
   vectorsAction_->setCheckable(true);
@@ -2691,14 +2848,20 @@ void ViewerWindow::buildRail() {
                    this,
                    [this]() { saveSnapshot(); });
 
-  // The active pane's mode, also on its pager and in its context menu.
-  splitAction_ = new QAction(
-      lucideIcon(Lucide::LayoutGrid, kRailIconSize), QStringLiteral("Split view"), this);
-  splitAction_->setCheckable(true);
-  splitAction_->setShortcut(QKeySequence(Qt::Key_T));
-  addAction(splitAction_);
-  QObject::connect(splitAction_, &QAction::triggered, this, [this](bool split) {
-    setPaneSplit(activePane_, split);
+  // The active pane's field list, also on its pager.
+  fieldsAction_ = new QAction(QStringLiteral("Choose fields…"), this);
+  fieldsAction_->setShortcut(QKeySequence(Qt::Key_F));
+  addAction(fieldsAction_);
+  QObject::connect(
+      fieldsAction_, &QAction::triggered, this, [this]() { openFieldList(activePane_); });
+  explodeAction_ = new QAction(QStringLiteral("Exploded view"), this);
+  explodeAction_->setShortcut(QKeySequence(Qt::Key_T));
+  addAction(explodeAction_);
+  QObject::connect(explodeAction_, &QAction::triggered, this, [this]() {
+    if (annotating())
+      cycleComparisons();
+    else
+      explode(activePane_);
   });
   if (paneUi_.size() > 1) {
     linkAction_ = new QAction(QStringLiteral("Link fields across files"), this);
@@ -2727,7 +2890,7 @@ void ViewerWindow::buildRail() {
     } else if (pin_) {
       unpin();
     } else {
-      annotateAction_->setChecked(false);
+      endAnnotation();
     }
   });
   rail_->show();
@@ -2761,10 +2924,6 @@ void ViewerWindow::saveSnapshot() {
     return;
   }
   notice_->post(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
-}
-
-bool ViewerWindow::paintArmed() const {
-  return annotating_ && activeTool() != AnnotationTool::Rotate;
 }
 
 QCursor ViewerWindow::sceneCursor() const {
@@ -2947,15 +3106,13 @@ QString ViewerWindow::meshSource(size_t mesh) const {
 
 void ViewerWindow::onViewportResize() {
   // A resize can arrive while the window is still being built.
-  if (!splitAction_) {
+  if (!fieldsAction_) {
     return;
   }
   syncLayoutMetrics();
-  renderer_.refitCameraIfUntouched();
-  // The widget's resizeEvent has already drawn the tiles as they were laid out before.
-  vtkWidget_->renderWindow()->Render();
-  // A split pane's page holds what fits, so its tiles may show other fields now.
   panesChanged();
+  // The widget drew before the new layout.
+  vtkWidget_->renderWindow()->Render();
 }
 
 UpdateButton ViewerWindow::updateButton() {
@@ -2981,19 +3138,27 @@ void ViewerWindow::layoutOverlays() {
   }
   if (rail_) {
     rail_->setGeometry(railGeometry(vtkWidget_, rail_, playbackBar_));
+    const int width = vtkWidget_->width();
+    const int left = rail_->geometry().right() + 1 + kRailPanelGap;
+    if (annotating()) {
+      const QSize size = brushBar_->fitWidth(width - left - kOverlayMargin);
+      brushBar_->setGeometry(
+          QRect(QPoint(std::max(left, (width - size.width()) / 2), kOverlayMargin), size));
+      const QSize hints = keyHints_->sizeHint();
+      keyHints_->setGeometry(QRect(QPoint((width - hints.width()) / 2,
+                                          vtkWidget_->height() - hints.height() - kOverlayMargin),
+                                   hints));
+    }
+    if (keyHints_)
+      keyHints_->setVisible(annotating() && keyHints_->x() >= left &&
+                            keyHints_->y() > brushBar_->geometry().bottom());
+    if (notice_)
+      notice_->setTop(annotating() ? brushBar_->geometry().bottom() + 1 + kOverlayGap
+                                   : kOverlayMargin);
   }
   layoutPanes();
   palette_->setGeometry(vtkWidget_->rect());
   if (rail_) {
-    if (annotating_) {
-      annotationBar_->setGeometry(
-          annotationBarGeometry(vtkWidget_, annotationBar_, rail_->geometry()));
-      // In the pager's place, shown only where it clears the rail's column.
-      const QRect hints = bottomCenterGeometry(vtkWidget_, keyHints_, {playbackBar_});
-      keyHints_->setGeometry(hints);
-      keyHints_->setVisible(hints.left() > rail_->geometry().right() + kRailPanelGap &&
-                            hints.right() < vtkWidget_->width() - kOverlayMargin);
-    }
     std::vector<const QWidget*> barsBelow{playbackBar_, keyHints_};
     for (const PaneUi& ui : paneUi_) {
       if (ui.pager && ui.pager->parentWidget() == vtkWidget_) {
@@ -3001,7 +3166,7 @@ void ViewerWindow::layoutOverlays() {
       }
     }
     const auto besideRail = [this, &barsBelow](int width) {
-      return railPanelArea(vtkWidget_, rail_->geometry(), width, {annotationBar_}, barsBelow);
+      return railPanelArea(vtkWidget_, rail_->geometry(), width, brushBar_, barsBelow);
     };
     if (!layersPanel_->isHidden()) {
       const QRect area = besideRail(layersPanel_->sizeHint().width());
@@ -3019,10 +3184,6 @@ void ViewerWindow::layoutOverlays() {
           railPanelGeometry(besideRail(size.width()), rail_->geometry(), size));
     }
   }
-  // After the annotation bar, which they go under.
-  layoutCompareOverlays();
-  notice_->setTop(annotating_ ? annotationBar_->geometry().bottom() + 1 + kOverlayGap
-                              : kOverlayMargin);
   stackOverlays();
 }
 
@@ -3052,16 +3213,18 @@ void ViewerWindow::layoutPanes() {
         pager = QRect(QPoint(strip.left() + (strip.width() - size.width()) / 2, strip.top()), size);
         ui.pager->setGeometry(pager);
       }
-      ui.pager->setVisible(fits && !annotating_);
+      ui.pager->setVisible(fits && !annotating());
     }
+    if (annotating())
+      pager = keyHints_->isHidden() ? QRect() : keyHints_->geometry();
     for (size_t tile = pane.firstTile; tile < pane.firstTile + pane.tileCount; ++tile) {
       if (!legends_[tile]->isHidden()) {
         const Tile& shown = renderer_.tiles()[tile];
+        QRect bounds = viewportRect(vtkWidget_, shown.viewport);
+        if (annotating() && bounds.intersects(brushBar_->geometry()))
+          bounds.setTop(brushBar_->geometry().bottom() + 1);
         legends_[tile]->setGeometry(
-            legendGeometry(viewportRect(vtkWidget_, shown.viewport),
-                           legends_[tile],
-                           shown.reference ? PaneMode::Split : pane.mode,
-                           ui.pager && !ui.pager->isHidden() ? pager : QRect()));
+            legendGeometry(bounds, legends_[tile], pane.shown.size() <= 1, pager));
       }
     }
   }
@@ -3071,21 +3234,17 @@ void ViewerWindow::stackOverlays() {
   if (updateButton_) {
     QRect corner = updateButton_->rect();
     corner.moveTopRight({vtkWidget_->width() - kOverlayMargin - 1, kOverlayMargin});
-    if (annotationBar_ && !annotationBar_->isHidden() &&
-        corner.intersects(annotationBar_->geometry()))
-      corner.moveTop(annotationBar_->geometry().bottom() + 1 + kOverlayGap);
     for (const auto* legend : legends_) {
       if (!legend->isHidden() && corner.intersects(legend->geometry()))
         corner.moveRight(
             std::max(kOverlayMargin + corner.width() - 1, legend->x() - kOverlayGap - 1));
     }
+    if (annotating() && corner.intersects(brushBar_->geometry()))
+      corner.moveTop(brushBar_->geometry().bottom() + 1 + kOverlayGap);
     updateButton_->move(corner.topLeft());
   }
   for (ColorBarWidget* legend : legends_) {
     legend->raise();
-  }
-  for (FieldChip* chip : compareChips_) {
-    chip->raise();
   }
   for (ProbeCard* card : probeCards_) {
     card->raise();
@@ -3096,6 +3255,7 @@ void ViewerWindow::stackOverlays() {
     }
   }
   overlay::stackOverlays({playbackBar_,
+                          brushBar_,
                           keyHints_,
                           updateButton_,
                           notice_,
@@ -3103,7 +3263,6 @@ void ViewerWindow::stackOverlays() {
                           layersPanel_,
                           colorPanel_,
                           stylePanel_,
-                          annotationBar_,
                           menu_,
                           palette_});
 }

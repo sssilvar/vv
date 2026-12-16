@@ -17,6 +17,24 @@ struct PaletteOption {
   std::vector<QColor> colors; // the field's first categories under it
 };
 
+/// A category as a legend or the Color panel lists it.
+struct LegendEntry {
+  QString value; // as its array stores it: "2"
+  QColor color;
+  QString name = {};   // "LAA"; empty without one
+  bool present = true; // on the mesh; a label still waiting for its first cell is not
+  int shortcut = 0;    // 1 through 9 while annotating, 0 for none
+  QString alias = {};  // e.g. an implicit #rrggbb; the editor still needs the number
+  const QString& displayValue() const {
+    return alias.isEmpty() ? value : alias;
+  }
+  /// "2 LAA", "2" without a name, or the name of a row that is no value, as NaN's.
+  QString text() const {
+    return value.isEmpty()  ? name
+           : name.isEmpty() ? displayValue()
+                            : value + QLatin1Char(' ') + name;
+  }
+};
 /// colors side by side in a rounded rect of size.
 QIcon paletteIcon(const std::vector<QColor>& colors, const QSize& size);
 
@@ -42,7 +60,7 @@ signals:
   void colormapChosen(const QString& id, bool reversed);
   void paletteChosen(const QString& id);
 
-  /// entry indexes the categories in ascending value order. std::nullopt restores the default.
+  /// entry indexes the categories as listed. std::nullopt restores the default.
   void categoryColorChanged(int entry, const std::optional<QColor>& color);
 
 protected:
@@ -50,7 +68,7 @@ protected:
 
   void showCategoryMenu(int entry, const QPoint& globalPos);
 
-  std::vector<std::pair<QString, QColor>> catEntries_;
+  std::vector<LegendEntry> catEntries_;
   std::vector<PaletteOption> palettes_; // empty in the panel, which has its own palette tiles
   QString currentPalette_;
 };

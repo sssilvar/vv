@@ -123,15 +123,10 @@ int main(int argc, char** argv) {
     }
     renderer.setup(meshes,
                    groups,
-                   std::vector<std::array<double, 3>>(static_cast<size_t>(files), {0.0, 0.5, 1.0}),
-                   PaneMode::Single);
+                   std::vector<std::array<double, 3>>(static_cast<size_t>(files), {0.0, 0.5, 1.0}));
     // Linked, every file's pane follows the first to voltage.
     renderer.setFieldsLinked(true);
-    const std::vector<size_t>& fields = renderer.panes().front().fields;
-    const auto shown = std::find(fields.begin(),
-                                 fields.end(),
-                                 renderer.findField({"voltage", FieldAssociation::Point}).value());
-    renderer.showField(0, static_cast<int>(std::distance(fields.begin(), shown)));
+    renderer.showFields(0, {renderer.findField({"voltage", FieldAssociation::Point}).value()});
     auto* tileRenderer = renderer.getRenderer();
     auto* camera = tileRenderer ? tileRenderer->GetActiveCamera() : nullptr;
     auto* style = vtkInteractorStyle::SafeDownCast(interactor->GetInteractorStyle());

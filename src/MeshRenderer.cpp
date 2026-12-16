@@ -1,7 +1,7 @@
 #include "MeshRenderer.h"
 
-#include "FacetPages.h"
 #include "ScalarVizUtils.h"
+#include "TileGrid.h"
 #include "mesh_utils.h"
 
 #include <algorithm>
@@ -49,13 +49,10 @@
 
 namespace {
 
-std::vector<vtkDataSet*> rawMeshPointers(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes) {
-  std::vector<vtkDataSet*> result;
-  result.reserve(meshes.size());
-  std::transform(meshes.begin(), meshes.end(), std::back_inserter(result), [](const auto& mesh) {
-    return mesh.GetPointer();
-  });
-  return result;
+void setCategoryRange(SceneField& scene) {
+  const auto& usage = scene.analysis.usage;
+  scene.globalRange[0] = scene.clipRange[0] = usage.empty() ? 0.0 : usage.begin()->first;
+  scene.globalRange[1] = scene.clipRange[1] = usage.empty() ? 1.0 : usage.rbegin()->first;
 }
 
 // Row-major cell (index) of a cols x rows grid filling area, as a VTK viewport (y grows up).
@@ -220,8 +217,8 @@ void MeshRenderer::setRenderContext(vtkRenderWindow* externalWindow,
 void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
                          const std::vector<MeshGroup>& groups,
                          const std::vector<std::array<double, 3>>& colorsHex,
-                         PaneMode mode,
-                         const ScalarField& initialField) {
+                         const ScalarField& initialField,
+                         bool commonCatLut) {
   sceneMeshes = meshes;
   if (!context.window) {
     context.window = vtkSmartPointer<vtkRenderWindow>::New();
@@ -232,9 +229,18 @@ void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
   for (ScalarField& field : collectFields(rawMeshPointers(meshes), 1)) {
     SceneField scene;
     scene.field = std::move(field);
+    // The labels the first file that names them keeps.
+    for (const auto& mesh : meshes) {
+      scene.analysis.labels = storedLabels(mesh, scene.field);
+      if (!scene.analysis.labels.empty()) {
+        break;
+      }
+    }
     analyze(scene);
     fields_.push_back(std::move(scene));
   }
+  commonValues_ = commonCatLut ? std::make_shared<const std::vector<double>>() : nullptr;
+  buildTables();
 
   panes_.clear();
   for (size_t index = 0; index < std::max<size_t>(1, groups.size()); ++index) {
@@ -256,20 +262,16 @@ void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
           })) {
         if (pane.fields.empty() || (candidate.name == initialField.name &&
                                     candidate.association == initialField.association))
-          pane.first = static_cast<int>(pane.fields.size());
+          pane.shown = {field};
         pane.fields.push_back(field);
       }
     }
-    if (!pane.fields.empty()) {
-      pane.mode = mode;
-    }
-    // Enough for a page of fields, or for the first tile and a reference per field.
-    pane.tileCount = std::max(std::clamp<size_t>(pane.fields.size(), 1, kMaxFacetPage),
-                              1 + std::min(pane.fields.size(), kMaxReferences));
+    // One more than its fields, for a field added later (see addField).
+    pane.tileCount = std::min(pane.fields.size() + 1, kMaxTiles);
     panes_.push_back(std::move(pane));
   }
-  labels_.reset();
-  referenceLines_ = nullptr;
+  outlineLines_ = nullptr;
+  outlined_.reset();
   buildTiles(colorsHex);
   frameScene();
 
@@ -290,24 +292,56 @@ void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
 void MeshRenderer::analyze(SceneField& scene) const {
   const std::vector<vtkDataSet*> meshes = rawMeshPointers(sceneMeshes);
   const ScalarField& field = scene.field;
-  ScalarAnalysis analysis = analyzeScalar(meshes, field.name, field.association);
-  if (analysis.categorical && sharedCatAnalysis.categorical) {
-    const bool hasNaN = analysis.hasNaN;
-    analysis = sharedCatAnalysis;
-    analysis.hasNaN = hasNaN;
-  }
+  ScalarAnalysis analysis =
+      analyzeScalar(meshes, field.name, field.association, std::move(scene.analysis.labels));
   // Analyzed before: the colors chosen for it stay.
   if (scene.lut) {
     analysis.coloring = scene.analysis.coloring;
     analysis.colormap = scene.analysis.colormap;
   }
   scene.analysis = std::move(analysis);
+  if (scene.analysis.categorical) {
+    setCategoryRange(scene);
+    return;
+  }
   if (!computeScalarGlobalRange(meshes, field.name, field.association, scene.globalRange)) {
     scene.globalRange[0] = 0.0;
     scene.globalRange[1] = 1.0;
   }
   std::copy_n(scene.globalRange, 2, scene.clipRange);
-  scene.lut = buildLookupTable(field.name, scene.analysis, scene.clipRange);
+}
+
+void MeshRenderer::buildTables(const SceneField* changed) {
+  // An edit can shift the palette rank of a value in another field. A stroke using
+  // existing labels leaves those ranks alone.
+  bool rerank = false;
+  if (commonValues_) {
+    std::vector<double> values;
+    for (const auto& scene : fields_) {
+      for (const Label& label : scene.analysis.labels) {
+        values.push_back(label.value);
+      }
+    }
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    if (values != *commonValues_) {
+      commonValues_ = std::make_shared<const std::vector<double>>(std::move(values));
+      rerank = true;
+    }
+  }
+  for (auto& scene : fields_) {
+    if (changed && &scene != changed && !(rerank && scene.analysis.categorical)) {
+      continue;
+    }
+    if (commonValues_ && scene.analysis.categorical) {
+      scene.analysis.coloring.commonValues = commonValues_;
+      scene.analysis.fileColors.clear();
+    }
+    scene.lut = buildLookupTable(scene.field.name, scene.analysis, scene.clipRange);
+  }
+  if (changed && rerank) {
+    layout(); // update the other tiles' mappers too
+  }
 }
 
 void MeshRenderer::buildTiles(const std::vector<std::array<double, 3>>& colorsHex) {
@@ -320,7 +354,7 @@ void MeshRenderer::buildTiles(const std::vector<std::array<double, 3>>& colorsHe
   }
   glyphActors_.clear();
   pinMarkers_.clear();
-  outline_ = {};
+  outline_.clear();
   markerHit_.reset();
   probeLocators_.clear();
   tiles_.clear();
@@ -384,55 +418,25 @@ void MeshRenderer::layout() {
     gridViewport(view, index, cols, rows, pane.viewport);
     double area[4];
     std::copy_n(pane.viewport, 4, area);
+    const size_t shown = std::max<size_t>(1, pane.shown.size());
     size_t gridCols = 1;
-    size_t gridRows = 1;
-    size_t shown = 1;
-    pane.pageSize = 1;
-    const size_t references =
-        pane.mode == PaneMode::Single ? std::min(pane.references.size(), pane.tileCount - 1) : 0;
-    double column[4] = {}; // the references', right of the first tile
-    if (references > 0) {
-      gridViewport(pane.viewport, 1, 2, 1, column);
-      shown = 1 + references;
-    }
-    if (pane.mode == PaneMode::Split) {
+    if (shown > 1) {
+      // Several tiles end above the pane's pager.
       const double paneWidth = (area[2] - area[0]) * width;
       const double paneHeight = (area[3] - area[1]) * height;
       const double strip = std::min(metrics_.pagerStrip * ratio, 0.5 * paneHeight);
       area[1] += strip / height;
-      const int tilesWidth = static_cast<int>(paneWidth);
-      const int tilesHeight = static_cast<int>(paneHeight - strip);
-      pane.pageSize = std::max<size_t>(1,
-                                       facetPageSize(pane.fields.size(),
-                                                     static_cast<int>(tilesWidth / ratio),
-                                                     static_cast<int>(tilesHeight / ratio)));
-      // The page holding the field shown first before the pages changed size.
-      pane.first = static_cast<int>(static_cast<size_t>(std::max(pane.first, 0)) / pane.pageSize *
-                                    pane.pageSize);
-      // Every page uses the grid of a full one, so a field's tile stays put while paging.
-      gridCols = adaptiveGridCols(pane.pageSize, tilesWidth, tilesHeight);
-      gridRows = 1 + (pane.pageSize - 1) / gridCols;
-      shown = pane.shownCount();
+      gridCols = adaptiveGridCols(
+          shown, static_cast<int>(paneWidth), static_cast<int>(paneHeight - strip));
     }
+    const size_t gridRows = 1 + (shown - 1) / gridCols;
     for (size_t count = 0; count < pane.tileCount; ++count) {
       Tile& tile = tiles_[pane.firstTile + count];
       tile.shown = count < shown;
-      tile.field.reset();
-      tile.reference = tile.shown && references > 0 && count > 0;
+      tile.field =
+          count < pane.shown.size() ? std::optional<size_t>(pane.shown[count]) : std::nullopt;
       if (tile.shown) {
-        if (tile.reference) {
-          gridViewport(column, count - 1, 1, references, tile.viewport);
-          tile.field = pane.references[count - 1];
-        } else {
-          if (references > 0) {
-            gridViewport(area, 0, 2, 1, tile.viewport);
-          } else {
-            gridViewport(area, count, gridCols, gridRows, tile.viewport);
-          }
-          if (pane.first >= 0) {
-            tile.field = pane.fields[static_cast<size_t>(pane.first) + count];
-          }
-        }
+        gridViewport(area, count, gridCols, gridRows, tile.viewport);
         tile.renderer->SetViewport(tile.viewport);
         colorTile(pane.firstTile + count);
       }
@@ -441,49 +445,49 @@ void MeshRenderer::layout() {
     }
   }
   updatePinMarkers();
-  updateReferenceOutline();
+  updateOutline();
 }
 
-void MeshRenderer::updateReferenceOutline() {
-  auto& [casing, line] = outline_;
-  if (panes_.empty() || panes_.front().meshes.empty() || (!referenceLines_ && !casing)) {
+void MeshRenderer::updateOutline() {
+  if (panes_.empty() || panes_.front().meshes.empty() || (!outlineLines_ && outline_.empty())) {
     return;
   }
   // The lines follow the scene's first mesh, which the first pane's tiles draw first.
   const Pane& pane = panes_.front();
-  if (!casing) {
+  if (outline_.empty()) {
     // Lines lie on the surface they outline; pulled toward the camera they win the depth
     // test against it. Between themselves depth must not decide: VTK lengthens a segment
     // shorter than its width, so on a fine mesh a casing would cover the bright line of the
     // segment behind it. Neither writes depth, and the bright line draws last.
     vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
-    const auto make = [this, &pane](double gray) {
-      vtkNew<vtkPolyDataMapper> mapper;
-      mapper->ScalarVisibilityOff();
-      mapper->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -16.0);
-      vtkSmartPointer<vtkActor> actor = vtkSmartPointer<OverlayActor>::New();
-      actor->SetMapper(mapper);
-      actor->PickableOff();
-      actor->GetProperty()->SetColor(gray, gray, gray);
-      actor->GetProperty()->LightingOff();
-      // One actor in every tile that can be a reference; those not shown do not draw.
-      for (size_t count = 1; count < pane.tileCount; ++count) {
+    for (size_t count = 0; count < pane.tileCount; ++count) {
+      const auto make = [this, &pane, count](double gray) {
+        vtkNew<vtkPolyDataMapper> mapper;
+        mapper->ScalarVisibilityOff();
+        mapper->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -16.0);
+        vtkSmartPointer<vtkActor> actor = vtkSmartPointer<OverlayActor>::New();
+        actor->SetMapper(mapper);
+        actor->PickableOff();
+        actor->GetProperty()->SetColor(gray, gray, gray);
+        actor->GetProperty()->LightingOff();
         tiles_[pane.firstTile + count].renderer->AddActor(actor);
-      }
-      return actor;
-    };
-    casing = make(0.05);
-    line = make(1.0);
+        return actor;
+      };
+      outline_.push_back({make(0.05), make(1.0)});
+    }
   }
-  const bool show = referenceLines_ && pane.tileCount > 1 && tiles_[pane.firstTile + 1].reference &&
-                    context.actors[tiles_[pane.firstTile].firstActor]->GetVisibility();
   // VTK's Qt widget sets DPI to 72 times the device pixel ratio.
   const double scale = (context.window ? context.window->GetDPI() : 72.0) / 72.0;
-  casing->GetProperty()->SetLineWidth(static_cast<float>(kOutlineCasingWidth * scale));
-  line->GetProperty()->SetLineWidth(static_cast<float>(kOutlineWidth * scale));
-  for (vtkActor* actor : {casing.Get(), line.Get()}) {
-    actor->GetMapper()->SetInputDataObject(referenceLines_);
-    actor->SetVisibility(show);
+  const bool meshShows = context.actors[tiles_[pane.firstTile].firstActor]->GetVisibility() != 0;
+  for (size_t count = 0; count < outline_.size(); ++count) {
+    const auto& [casing, line] = outline_[count];
+    casing->GetProperty()->SetLineWidth(static_cast<float>(kOutlineCasingWidth * scale));
+    line->GetProperty()->SetLineWidth(static_cast<float>(kOutlineWidth * scale));
+    for (vtkActor* actor : {casing.Get(), line.Get()}) {
+      actor->GetMapper()->SetInputDataObject(outlineLines_);
+      const Tile& tile = tiles_[pane.firstTile + count];
+      actor->SetVisibility(outlineLines_ && meshShows && tile.shown && tile.field != outlined_);
+    }
   }
 }
 
@@ -499,9 +503,7 @@ void MeshRenderer::colorActor(size_t actor) {
   const ActorSlot& slot = actorSlots_[actor];
   const Tile& tile = tiles_[slot.tile];
   vtkDataSet* mesh = sceneMeshes[slot.mesh];
-  if (labels_ && actor == 0) {
-    mapScalar(mesh, mappers[actor], labels_->field, true, labels_->lut, labels_->range);
-  } else if (tile.field) {
+  if (tile.field) {
     const SceneField& scene = fields_[*tile.field];
     mapScalar(
         mesh, mappers[actor], scene.field, scene.analysis.categorical, scene.lut, scene.clipRange);
@@ -510,12 +512,16 @@ void MeshRenderer::colorActor(size_t actor) {
   }
 }
 
-bool MeshRenderer::recolor(size_t field) {
+void MeshRenderer::mapField(size_t field) {
   for (size_t index = 0; index < tiles_.size(); ++index) {
     if (tiles_[index].shown && tiles_[index].field == field) {
       colorTile(index);
     }
   }
+}
+
+bool MeshRenderer::recolor(size_t field) {
+  mapField(field);
   render();
   return true;
 }
@@ -591,76 +597,46 @@ std::optional<size_t> MeshRenderer::findField(const ScalarField& field) const {
              : std::optional<size_t>(static_cast<size_t>(std::distance(fields_.begin(), found)));
 }
 
-void MeshRenderer::setPaneMode(size_t pane, PaneMode mode) {
-  if (pane >= panes_.size() || panes_[pane].fields.empty() || panes_[pane].mode == mode) {
-    return;
-  }
-  panes_[pane].mode = mode;
-  layout();
-  render();
-}
-
-void MeshRenderer::showField(size_t pane, int position) {
+void MeshRenderer::showFields(size_t pane, const std::vector<size_t>& requested) {
   if (pane >= panes_.size()) {
     return;
   }
+  // Keep each available field once, up to the number of tiles in the pane.
+  const auto carried = [&requested](const Pane& target) {
+    std::vector<size_t> kept;
+    for (const size_t field : requested) {
+      if (kept.size() < target.tileCount &&
+          std::find(target.fields.begin(), target.fields.end(), field) != target.fields.end() &&
+          std::find(kept.begin(), kept.end(), field) == kept.end()) {
+        kept.push_back(field);
+      }
+    }
+    return kept;
+  };
   Pane& source = panes_[pane];
-  source.first = std::clamp(position,
-                            source.mode == PaneMode::Single ? -1 : 0,
-                            static_cast<int>(source.fields.size()) - 1);
+  source.shown = carried(source);
   for (Pane& other : panes_) {
     if (!linked_ || &other == &source) {
       continue;
     }
-    if (source.first < 0) {
-      other.first = other.mode == PaneMode::Single ? -1 : other.first;
-      continue;
-    }
-    const auto same = std::find(
-        other.fields.begin(), other.fields.end(), source.fields[static_cast<size_t>(source.first)]);
-    if (same != other.fields.end()) {
-      other.first = static_cast<int>(std::distance(other.fields.begin(), same));
+    std::vector<size_t> same = carried(other);
+    if (source.shown.empty() || !same.empty()) {
+      other.shown = std::move(same);
     }
   }
-  layout();
+  refitCameraIfUntouched();
   render();
 }
 
-void MeshRenderer::stepPane(size_t pane, int step) {
-  if (pane >= panes_.size()) {
-    return;
-  }
-  const Pane& target = panes_[pane];
-  const int pages = static_cast<int>(target.pageCount());
-  const int page = ((static_cast<int>(target.page()) + step) % pages + pages) % pages;
-  showField(pane,
-            target.mode == PaneMode::Single ? page - 1 : page * static_cast<int>(target.pageSize));
-}
-
-bool MeshRenderer::setReferences(size_t pane, std::vector<size_t> references) {
-  if (pane >= panes_.size() || references.size() > kMaxReferences) {
-    return false;
-  }
-  const std::vector<size_t>& carried = panes_[pane].fields;
-  if (std::any_of(references.begin(), references.end(), [&carried](size_t field) {
-        return std::find(carried.begin(), carried.end(), field) == carried.end();
-      })) {
-    return false;
-  }
-  panes_[pane].references = std::move(references);
-  layout();
-  render();
-  return true;
-}
-
-void MeshRenderer::setReferenceOutline(vtkPolyData* lines) {
-  referenceLines_ = lines;
-  updateReferenceOutline();
+void MeshRenderer::setOutline(vtkPolyData* lines, std::optional<size_t> field) {
+  outlineLines_ = lines;
+  outlined_ = field;
+  updateOutline();
 }
 
 void MeshRenderer::setLayoutMetrics(const LayoutMetrics& metrics) {
   metrics_ = metrics;
-  layout();
+  refitCameraIfUntouched();
 }
 
 std::optional<size_t> MeshRenderer::paneAt(double x, double y) const {
@@ -762,8 +738,7 @@ std::optional<ProbeHit> MeshRenderer::probeAgain(const ProbeHit& hit) const {
   if (hit.mesh >= sceneMeshes.size()) {
     return std::nullopt;
   }
-  // The hit's own tile, or the first shown one drawing its mesh once a mode change or a
-  // shorter page hid that tile.
+  // The hit's own tile, or the first shown one drawing its mesh if that tile is hidden.
   std::optional<size_t> actor;
   for (size_t i = 0; i < actorSlots_.size(); ++i) {
     const ActorSlot& slot = actorSlots_[i];
@@ -865,21 +840,16 @@ std::vector<ProbeHit> MeshRenderer::matchingProbes(const ProbeHit& hit) {
 
 void MeshRenderer::readProbedField(ProbeHit& hit, size_t actorIndex, vtkDataSet* data) const {
   const Tile& tile = tiles_[actorSlots_[actorIndex].tile];
-  const bool labeled = labels_ && actorIndex == 0;
-  if (!labeled && !tile.field) {
+  if (!tile.field) {
     return;
   }
-  ScalarAnalysis labelAnalysis;
-  labelAnalysis.categorical = true;
-  const std::string& field = labeled ? labels_->field.name : fields_[*tile.field].field.name;
-  const FieldAssociation association =
-      labeled ? labels_->field.association : fields_[*tile.field].field.association;
-  const ScalarAnalysis& analysis = labeled ? labelAnalysis : fields_[*tile.field].analysis;
-  const std::optional<double> value = fieldValueAt(data, {field, association}, analysis, hit.at);
+  const SceneField& scene = fields_[*tile.field];
+  const ScalarAnalysis& analysis = scene.analysis;
+  const std::optional<double> value = fieldValueAt(data, scene.field, analysis, hit.at);
   if (!value) {
     return;
   }
-  hit.field = field;
+  hit.field = scene.field.name;
   hit.value = *value;
   // The colors the mesh is drawn with, which the legend shows too.
   vtkMapper* mapper = context.actors[actorIndex]->GetMapper();
@@ -1066,23 +1036,72 @@ std::vector<size_t> MeshRenderer::fieldHistogram(size_t field, size_t bins) cons
 void MeshRenderer::reanalyzeField(size_t field) {
   if (field < fields_.size()) {
     analyze(fields_[field]);
+    buildTables(&fields_[field]);
     recolor(field);
   }
 }
+void MeshRenderer::setLabels(size_t field, std::vector<Label> labels) {
+  if (field < fields_.size()) {
+    fields_[field].analysis.labels = std::move(labels);
+    reanalyzeField(field);
+  }
+}
 
-void MeshRenderer::setLabelColoring(const ScalarField& field,
-                                    vtkLookupTable* lut,
-                                    const double range[2]) {
-  if (tiles_.empty()) {
+void MeshRenderer::editLabels(size_t field,
+                              std::optional<std::vector<Label>>& labels,
+                              const TupleChanges& changes,
+                              bool undo) {
+  SceneField& scene = fields_[field];
+  ScalarAnalysis& analysis = scene.analysis;
+  bool membershipChanged = false;
+  if (!changes.empty()) {
+    auto* array = arrayForAssociation(getPrimaryMesh(), scene.field.name, scene.field.association);
+    if (!array)
+      return;
+    // A stroke or recode writes one value, so each changed tuple occurs once.
+    const auto count = static_cast<vtkIdType>(changes.size());
+    membershipChanged =
+        analysis.adjust(array->GetTuple1(changes.front().first), undo ? -count : count);
+    for (const auto& change : changes)
+      membershipChanged |= analysis.adjust(change.second, undo ? 1 : -1);
+    if (undo)
+      restoreTuples(array, changes);
+  }
+  if (!labels && !membershipChanged)
     return;
+
+  bool rebuild = labels.has_value();
+  if (labels)
+    analysis.labels.swap(*labels);
+  if (membershipChanged) {
+    setCategoryRange(scene);
+    if (!analysis.coloring.commonValues) {
+      const auto colors = std::move(analysis.fileColors);
+      analysis.readColors(rawMeshPointers(sceneMeshes), scene.field);
+      rebuild = rebuild || colors != analysis.fileColors;
+    }
   }
-  if (lut) {
-    labels_ = LabelColoring{field, lut, {range[0], range[1]}};
-  } else {
-    labels_.reset();
+  if (rebuild)
+    buildTables(&scene);
+  mapField(field);
+  storeLabels(getPrimaryMesh(), scene.field, analysis);
+}
+
+size_t MeshRenderer::addField(const ScalarField& field, std::vector<Label> labels) {
+  SceneField scene;
+  scene.field = field;
+  scene.analysis.labels = std::move(labels);
+  analyze(scene);
+  fields_.push_back(std::move(scene));
+  buildTables(&fields_.back());
+  for (Pane& pane : panes_) {
+    if (std::any_of(pane.meshes.begin(), pane.meshes.end(), [&](size_t mesh) {
+          return arrayForAssociation(sceneMeshes[mesh], field.name, field.association) != nullptr;
+        })) {
+      pane.fields.push_back(fields_.size() - 1);
+    }
   }
-  colorTile(0);
-  render();
+  return fields_.size() - 1;
 }
 
 void MeshRenderer::refreshAfterDataChange(size_t index) {
@@ -1099,10 +1118,6 @@ void MeshRenderer::refreshAfterDataChange(size_t index) {
   }
   sceneMeshes[index]->Modified();
   render();
-}
-
-void MeshRenderer::setSharedCatAnalysis(const ScalarAnalysis& shared) {
-  sharedCatAnalysis = shared;
 }
 
 void MeshRenderer::setSurfaceLook(const SurfaceLook& look) {
@@ -1275,7 +1290,7 @@ bool MeshRenderer::setPartsVisible(const std::vector<PartVisibilityChange>& chan
     }
   }
   updatePinMarkers();
-  updateReferenceOutline();
+  updateOutline();
   render();
   return true;
 }

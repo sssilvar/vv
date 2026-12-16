@@ -3,6 +3,7 @@
 #include "ExtensionMenu.h"
 #include "Notice.h"
 #include "Question.h"
+#include "ScalarVizUtils.h"
 #include "ViewerWindow.h"
 
 #include <QAction>
@@ -239,10 +240,7 @@ struct Run : QObject {
                               conflict ? "Keep both" : "Show",
                               conflict ? "Replace" : QString());
     if (answer == Answer::Other) {
-      auto* data = attributes(mesh);
-      data->RemoveArray(base.c_str());
-      data->GetArray(scalar.name.c_str())->SetName(base.c_str());
-      data->SetActiveScalars(base.c_str());
+      replaceScalar(mesh, scalar, base);
       scalar.name = base;
       return true;
     }

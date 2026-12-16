@@ -37,10 +37,10 @@ namespace {
 
 struct Args {
   std::vector<std::string> meshfiles;
-  bool split = false;
   bool overlay = false;
-  bool common_cat_lut = false;
+  bool explode = false;
   bool annotate = false;
+  bool commonCatLut = false;
   std::optional<std::array<double, 2>> range;
   bool version = false;
   bool help = false;
@@ -71,20 +71,18 @@ Args parseArgs(int argc, char* argv[]) {
   cxxopts::Options options("vv", "A Qt-based mesh viewer");
   options.positional_help(
       "<meshfile> [<meshfile2> ...] | update | extension <build|install|list|remove|run>");
-  options.add_options()(
-      "s,split",
-      "Open every file split into a tile per scalar instead of one scalar at a time",
-      cxxopts::value<bool>(args.split))(
-      "e,explode", "Same as --split", cxxopts::value<bool>(args.split))(
-      "o,overlay",
-      "Show all files together in one view instead of side by side",
-      cxxopts::value<bool>(args.overlay))(
-      "C,common-cat-lut",
-      "Share one categorical colormap across all categorical scalars for cross-scalar comparison",
-      cxxopts::value<bool>(args.common_cat_lut))(
+  options.add_options()("o,overlay",
+                        "Show all files together in one view instead of side by side",
+                        cxxopts::value<bool>(args.overlay))(
+      "e,explode",
+      "Show fields side by side, up to 16 per page (T toggles it)",
+      cxxopts::value<bool>(args.explode))(
+      "s,split", "Same as --explode", cxxopts::value<bool>(args.explode))(
       "a,annotate",
-      "Start in annotation mode, painting a per-cell 'label' array (B toggles it)",
-      cxxopts::value<bool>(args.annotate))(
+      "Open the annotation tools for one file (B toggles them)",
+      cxxopts::value<bool>(args.annotate))("C,common-cat-lut",
+                                           "Use a common categorical palette across fields",
+                                           cxxopts::value<bool>(args.commonCatLut))(
       "r,range",
       "Pin the color range for continuous scalars, e.g. -80,40",
       cxxopts::value<std::string>(range))(
@@ -204,15 +202,12 @@ int main(int argc, char* argv[]) try {
 
   ViewerOptions viewerOptions;
   viewerOptions.fixedRange = args.range;
-  viewerOptions.mode = args.split ? PaneMode::Split : PaneMode::Single;
-  viewerOptions.commonCatLut = args.common_cat_lut;
-  const bool singleFile = args.meshfiles.size() == 1;
-  const bool timeSeries = loadResult.temporal && loadResult.temporal->playable();
-  viewerOptions.annotate = args.annotate && singleFile && !timeSeries;
-  if (args.annotate && !singleFile) {
-    std::cerr << "Warning: --annotate needs a single mesh file; ignoring --annotate.\n";
-  } else if (args.annotate && timeSeries) {
-    std::cerr << "Warning: --annotate is not supported for a time series; ignoring --annotate.\n";
+  viewerOptions.explode = args.explode;
+  viewerOptions.commonCatLut = args.commonCatLut;
+  const bool playable = loadResult.temporal && loadResult.temporal->playable();
+  viewerOptions.annotate = args.annotate && args.meshfiles.size() == 1 && !playable;
+  if (args.annotate && !viewerOptions.annotate) {
+    std::cerr << "Warning: --annotate requires one file without playback. Ignoring --annotate.\n";
   }
 
   ViewerWindow window(std::move(loadResult), viewerOptions);

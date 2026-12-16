@@ -447,7 +447,7 @@ void ColorPanel::setColormap(const ColormapChoice& colormap) {
 
 void ColorPanel::setCategories(const std::vector<PaletteOption>& palettes,
                                const QString& current,
-                               const std::vector<std::pair<QString, QColor>>& entries) {
+                               const std::vector<LegendEntry>& entries) {
   showKind(Kind::Categorical);
   // Tiles and rows are kept and refilled: this runs again while one of their clicks is
   // being handled.
@@ -486,7 +486,8 @@ void ColorPanel::setCategories(const std::vector<PaletteOption>& palettes,
       categoryRows_.push_back(row);
     }
     QToolButton* row = categoryRows_[index];
-    const auto& [label, color] = entries[index];
+    const QString label = entries[index].text();
+    const QColor& color = entries[index].color;
     row->ensurePolished();
     const int needed =
         row->fontMetrics().horizontalAdvance(label) + kCategorySwatch + kCategoryGap + 16;

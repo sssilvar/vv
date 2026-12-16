@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,12 +49,8 @@ struct SceneField {
   vtkSmartPointer<vtkLookupTable> lut;
 };
 
-// How a pane shows its file's fields: one at a time, or a page of them side by side.
-enum class PaneMode { Single, Split };
-
-// Reference tiles a Single pane can stack beside its first one, for comparing what is
-// painted there with other fields.
-constexpr size_t kMaxReferences = 3;
+// The fields a pane shows at once, at most.
+constexpr size_t kMaxTiles = 16;
 
 // One viewport of a pane: the pane's meshes colored by one field, or by their part colors.
 struct Tile {
@@ -62,43 +59,25 @@ struct Tile {
   size_t firstActor = 0;       // its actors follow in context.actors, one per pane mesh
   std::optional<size_t> field; // index into the scene's fields while shown
   bool shown = false;
-  bool reference = false; // stacked beside its pane's first tile while shown
   double viewport[4] = {0.0, 0.0, 1.0, 1.0};
 };
 
-// A file's share of the window. Its tiles are a fixed pool: Single draws the first, and its
-// references beside it, Split as many as its page holds, and paging hands them other fields.
+// A file's share of the window: a tile per field it shows, in a grid that leaves each the
+// most room, or one tile of plain geometry. Its tiles are a fixed pool.
 struct Pane {
   std::vector<size_t> meshes; // indices into the meshes given to setup
   std::vector<size_t> fields; // the scene fields its meshes carry, in the scene's order
-  PaneMode mode = PaneMode::Single;
-  // Scene fields that Single shows top to bottom in a column right of the first tile.
-  std::vector<size_t> references;
-  int first = -1;       // position in fields of the first one shown; -1 is plain geometry
-  size_t pageSize = 1;  // fields a page shows
-  size_t firstTile = 0; // its tiles follow in the renderer's tiles
+  std::vector<size_t> shown;  // of fields, in the order they were chosen; none is geometry
+  size_t firstTile = 0;       // its tiles follow in the renderer's tiles
   size_t tileCount = 0;
   double viewport[4] = {0.0, 0.0, 1.0, 1.0};
-
-  // Single pages through plain geometry, then each field; Split through pages of fields.
-  size_t pageCount() const {
-    return mode == PaneMode::Single ? fields.size() + 1 : (fields.size() + pageSize - 1) / pageSize;
-  }
-  size_t page() const {
-    return mode == PaneMode::Single ? static_cast<size_t>(first + 1)
-                                    : static_cast<size_t>(first) / pageSize;
-  }
-  // Fields the page shown holds.
-  size_t shownCount() const {
-    return first < 0 ? 0 : std::min(pageSize, fields.size() - static_cast<size_t>(first));
-  }
 };
 
 // What the window's overlays take from the panes, in logical pixels.
 struct LayoutMetrics {
   double pixelRatio = 1.0; // window pixels per logical pixel
   int bottomInset = 0;     // under every pane, for a bar along the window's bottom
-  int pagerStrip = 0;      // under a Split pane's tiles, for its pager
+  int pagerStrip = 0;      // under the tiles of a pane that shows several, for its pager
 };
 
 // A categorical field's legend row: its label and color.
@@ -120,7 +99,7 @@ struct ProbeHit {
 };
 
 // Draws the meshes in panes, one per group (file), laid out in an adaptive grid under a
-// single camera. Each pane shows its own fields in its own mode.
+// single camera. Each pane shows its own fields.
 class MeshRenderer {
 public:
   MeshRenderer();
@@ -128,20 +107,16 @@ public:
   void setRenderContext(vtkRenderWindow* externalWindow,
                         vtkRenderWindowInteractor* externalInteractor);
   // Each pane opens on the requested field if present, otherwise its first field.
-  // A pane without fields stays Single.
+  // commonCatLut shares the palette order across fields, keeping their own labels.
   void setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
              const std::vector<MeshGroup>& groups,
              const std::vector<std::array<double, 3>>& colorsHex,
-             PaneMode mode,
-             const ScalarField& initialField = {});
+             const ScalarField& initialField = {},
+             bool commonCatLut = false);
   // A volume's slice planes, drawn with the meshes in every tile; bounds widen what the
   // camera frames. Call after setup; does not render.
   void addImagePlanes(const std::vector<vtkSmartPointer<vtkImageSlice>>& planes,
                       const std::array<double, 6>& bounds);
-
-  // When set, all categorical scalars use this shared LUT instead of per-scalar detection.
-  // Pass an empty ScalarAnalysis to clear. Takes effect at the next setup.
-  void setSharedCatAnalysis(const ScalarAnalysis& shared);
 
   const std::vector<SceneField>& fields() const {
     return fields_;
@@ -155,18 +130,11 @@ public:
   std::optional<size_t> findField(const ScalarField& field) const;
 
   // Every setter below lays out or recolors what changed, then renders.
-  void setPaneMode(size_t pane, PaneMode mode);
-  // The pane's field at position, or plain geometry for -1 in a Single pane; a Split pane
-  // shows the page holding it.
-  void showField(size_t pane, int position);
-  // The pane's page that many pages on, wrapping both ways.
-  void stepPane(size_t pane, int step);
-  // Fields of the pane shown top to bottom in a column right of its first tile while it is
-  // Single, which then takes the left half; at most kMaxReferences, and empty for none.
-  // False, changing nothing, for a field the pane does not carry.
-  bool setReferences(size_t pane, std::vector<size_t> references);
-  // While linked, showing a field in one pane shows it in every pane whose file has it,
-  // and plain geometry in every Single pane; modes stay each pane's own.
+  // The scene fields the pane shows, a tile each in this order, or plain geometry for
+  // none. Fields the pane does not carry, repeats and those past kMaxTiles are left out.
+  void showFields(size_t pane, const std::vector<size_t>& requested);
+  // While linked, showing fields in one pane shows those of them each other pane carries
+  // there too, and plain geometry in every pane.
   void setFieldsLinked(bool linked) {
     linked_ = linked;
   }
@@ -195,17 +163,25 @@ public:
   setCategoryColor(size_t field, double value, const std::optional<std::array<double, 3>>& rgb);
   // The field's histogram over its full range (see computeScalarHistogram).
   std::vector<size_t> fieldHistogram(size_t field, size_t bins) const;
-  // Analyze a field again after its values changed, keeping its colormap and palette.
+  // Analyze a field again after its values changed, keeping its colormap, palette and
+  // labels.
   void reanalyzeField(size_t field);
-
-  // Color the primary mesh in the first tile by a categorical array through an
-  // externally owned LUT, so the value-to-color mapping stays fixed while the array is
-  // edited (annotation mode). A null lut gives the tile its field back.
-  void setLabelColoring(const ScalarField& field, vtkLookupTable* lut, const double range[2]);
-  // Lines drawn over the meshes of every reference tile shown, such as the borders of the
-  // regions painted in the first; null removes them. The caller may change the lines in
-  // place; the next render draws them. Does not render.
-  void setReferenceOutline(vtkPolyData* lines);
+  // A field's categories in the legend's order, which make it categorical; it is analyzed
+  // again, so call this after changing its values too.
+  void setLabels(size_t field, std::vector<Label> labels);
+  // Swap a changed label list with the undo record. All changed tuples were written
+  // with one value. Restore them on undo. The caller renders after updating the outline.
+  void editLabels(size_t field,
+                  std::optional<std::vector<Label>>& labels,
+                  const TupleChanges& changes,
+                  bool undo);
+  // A field an array added to the meshes since setup holds, with these labels: its index.
+  // The panes that carry it can show it.
+  size_t addField(const ScalarField& field, std::vector<Label> labels);
+  // Lines drawn over the first pane's meshes in each of its tiles but those showing field,
+  // such as the borders of the regions painted in that field; null removes them. The
+  // caller may change the lines in place; the next render draws them. Does not render.
+  void setOutline(vtkPolyData* lines, std::optional<size_t> field = {});
   // Draw again after the specified mesh's data changed (e.g. a new playback frame),
   // keeping every color range.
   void refreshAfterDataChange(size_t mesh);
@@ -250,8 +226,6 @@ public:
 
   RendererContext context;
 
-  // Annotation mode needs the first tile's renderer (for picking) and the primary
-  // dataset; it is only enabled for a single file in a Single pane.
   vtkRenderer* getRenderer() const {
     return tiles_.empty() ? nullptr : tiles_.front().renderer.Get();
   }
@@ -274,20 +248,17 @@ private:
     size_t actor = 0;
     vtkSmartPointer<vtkActor> marker;
   };
-  struct LabelColoring {
-    ScalarField field;
-    vtkSmartPointer<vtkLookupTable> lut;
-    double range[2] = {0.0, 1.0};
-  };
 
-  void analyze(SceneField& field) const; // its categories, range and table
+  void analyze(SceneField& field) const; // its categories and range
+  void buildTables(const SceneField* changed = nullptr);
+  void mapField(size_t field);
   void buildTiles(const std::vector<std::array<double, 3>>& colorsHex);
   void frameScene();
-  // The panes' grid, each pane's page and tiles, and the field every shown tile draws.
+  // The panes' grid, their tiles and the field every shown tile draws.
   void layout();
   void colorTile(size_t tile);
-  // Shows the reference outline while references show and the first mesh does.
-  void updateReferenceOutline();
+  // Shows the outline in the first pane's shown tiles of other fields while its mesh shows.
+  void updateOutline();
   void colorActor(size_t actor);
   bool recolor(size_t field); // after its table or range changed; renders
   bool retable(size_t field); // after its colormap or category colors changed; renders
@@ -302,6 +273,7 @@ private:
 
   std::vector<vtkSmartPointer<vtkDataSet>> sceneMeshes;
   std::vector<SceneField> fields_;
+  std::shared_ptr<const std::vector<double>> commonValues_;
   std::vector<Pane> panes_;
   std::vector<Tile> tiles_;
   std::vector<vtkSmartPointer<vtkDataSetMapper>> mappers; // parallel to context.actors
@@ -313,8 +285,6 @@ private:
   vtkSmartPointer<vtkRenderWindowInteractor> interactor;
   LayoutMetrics metrics_;
   bool linked_ = false;
-  ScalarAnalysis sharedCatAnalysis; // non-empty = override per-scalar detection
-  std::optional<LabelColoring> labels_;
   SurfaceLook surfaceLook_;
   std::vector<GlassStages> glassStages_; // by mesh index
   // Parallel to context.actors; null where the mesh has no borders stage.
@@ -322,10 +292,11 @@ private:
   vtkSmartPointer<vtkCellPicker> probePicker_;
   std::vector<vtkSmartPointer<vtkStaticCellLocator>> probeLocators_;
   std::vector<PinMarker> pinMarkers_;
-  vtkSmartPointer<vtkPolyData> referenceLines_;
-  // A dark casing under a bright line, so the outline reads on every color of a map; both
-  // in each tile past the first pane's first, made when an outline is first set.
-  std::array<vtkSmartPointer<vtkActor>, 2> outline_;
+  vtkSmartPointer<vtkPolyData> outlineLines_;
+  std::optional<size_t> outlined_; // the field whose tiles go without the outline
+  // A dark casing under a bright line, so the outline reads on every color of a map: a
+  // pair for each of the first pane's tiles, made when an outline is first set.
+  std::vector<std::array<vtkSmartPointer<vtkActor>, 2>> outline_;
   std::optional<ProbeHit> markerHit_;
   double sceneBounds_[6] = {0.0, 1.0, 0.0, 1.0, 0.0, 1.0};
   vtkSmartPointer<vtkCallbackCommand> clipCb_;

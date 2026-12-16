@@ -4,6 +4,7 @@
 #include "OverlayStyle.h"
 
 #include <QAbstractItemView>
+#include <QBrush>
 #include <QEvent>
 #include <QFont>
 #include <QFontMetrics>
@@ -14,8 +15,10 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QModelIndex>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
+#include <QPen>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
@@ -40,16 +43,21 @@ constexpr int kHeaderHeight = 28;
 constexpr int kRowPadding = 10;
 constexpr int kIconSize = 16;
 constexpr int kCheckSize = 16;
+constexpr int kBoxSize = 16;
 constexpr int kGap = 8;
 constexpr int kTextSize = 13;
 constexpr int kSmallSize = 11;
 
-// Every row has its index into the items given to setItems; a header has -1.
+// Every row has its index into the items given to setItems; a header has kHeader and the
+// row standing for the search's matches kMatches.
 constexpr int kItemRole = Qt::UserRole;
+constexpr int kHeader = -1;
+constexpr int kMatches = -2;
 constexpr int kDetailRole = Qt::UserRole + 1;
 constexpr int kCurrentRole = Qt::UserRole + 2;
 constexpr int kShortcutRole = Qt::UserRole + 3;
-constexpr int kMatchRole = Qt::UserRole + 4; // QPoint(start, length) of the matched run
+constexpr int kMatchRole = Qt::UserRole + 4;   // QPoint(start, length) of the matched run
+constexpr int kCheckedRole = Qt::UserRole + 5; // a bool for a row with a box
 
 QFont pixelFont(QFont font, int pixels, QFont::Weight weight = QFont::Normal) {
   font.setPixelSize(pixels);
@@ -96,13 +104,20 @@ class RowDelegate : public QStyledItemDelegate {
 public:
   explicit RowDelegate(QObject* parent)
       : QStyledItemDelegate(parent),
-        check_(lucideIcon(Lucide::Check, kCheckSize, overlay::kAccent)) {}
+        check_(lucideIcon(Lucide::Check, kCheckSize, overlay::kAccent)),
+        boxCheck_(lucideIcon(Lucide::Check, kBoxSize - 4, overlay::kPopupSurface)) {}
 
-  // Whether the rows keep a column for their icons.
+  // Whether the rows keep a column for their icons, and one for their boxes.
   bool icons = false;
+  bool boxes = false;
+
+  // Where the text starts in a row: a press left of it is on the row's box.
+  int textLeft() const {
+    return kRowPadding + (boxes ? kBoxSize + kRowPadding : 0);
+  }
 
   QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override {
-    return {0, index.data(kItemRole).toInt() < 0 ? kHeaderHeight : kRowHeight};
+    return {0, index.data(kItemRole).toInt() == kHeader ? kHeaderHeight : kRowHeight};
   }
 
   // The width that shows the whole row.
@@ -114,6 +129,7 @@ public:
                 QFontMetrics(pixelFont(font, kTextSize))
                     .horizontalAdvance(index.data(Qt::DisplayRole).toString());
     width += icons ? kIconSize + kRowPadding : 0;
+    width += boxes ? kBoxSize + kRowPadding : 0;
     width += detail.isEmpty() ? 0 : 2 * kGap + small.horizontalAdvance(detail) + 1;
     width += shortcut.isEmpty() ? 0 : kGap + small.horizontalAdvance(shortcut) + 10;
     width += index.data(kCurrentRole).toBool() ? kGap + kCheckSize : 0;
@@ -125,7 +141,7 @@ public:
              const QModelIndex& index) const override {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
-    if (index.data(kItemRole).toInt() < 0) {
+    if (index.data(kItemRole).toInt() == kHeader) {
       painter->setFont(pixelFont(option.font, kSmallSize, QFont::DemiBold));
       painter->setPen(overlay::kTextSecondary);
       painter->drawText(option.rect.adjusted(kRowPadding, 0, -kRowPadding, -6),
@@ -185,6 +201,19 @@ public:
                         metrics.elidedText(detail, Qt::ElideRight, width));
       content.setRight(place.left() - 2 * kGap);
     }
+    if (boxes) {
+      const QRect box(content.left(), content.center().y() + 1 - kBoxSize / 2, kBoxSize, kBoxSize);
+      const QVariant checked = index.data(kCheckedRole);
+      if (checked.isValid()) {
+        painter->setPen(checked.toBool() ? QPen(Qt::NoPen) : QPen(secondary, 1.0));
+        painter->setBrush(checked.toBool() ? QBrush(overlay::kAccent) : QBrush(Qt::NoBrush));
+        painter->drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+        if (checked.toBool()) {
+          boxCheck_.paint(painter, box.adjusted(2, 2, -2, -2));
+        }
+      }
+      content.setLeft(box.right() + 1 + kRowPadding);
+    }
     if (icons) {
       const QRect box(
           content.left(), content.center().y() + 1 - kIconSize / 2, kIconSize, kIconSize);
@@ -207,12 +236,20 @@ public:
 
 private:
   QIcon check_;
+  QIcon boxCheck_;
 };
 
 // As tall as the rows it shows, so a card can fit them before they scroll.
 class RowList : public QListWidget {
 public:
   using QListWidget::QListWidget;
+
+  int releasedX = 0; // where the click it reports last was
+
+  void mouseReleaseEvent(QMouseEvent* event) override {
+    releasedX = static_cast<int>(mouseLocalPos(event).x());
+    QListWidget::mouseReleaseEvent(event);
+  }
 
   QSize sizeHint() const override {
     int height = 2 * frameWidth();
@@ -288,7 +325,12 @@ SearchList::SearchList(QWidget* parent) : QWidget(parent) {
 
   connect(search_, &QLineEdit::textChanged, this, &SearchList::filter);
   connect(rows_, &QAbstractItemView::clicked, this, [this](const QModelIndex& index) {
-    choose(index.row());
+    const auto* delegate = static_cast<const RowDelegate*>(rows_->itemDelegate());
+    if (static_cast<const RowList*>(rows_)->releasedX < delegate->textLeft()) {
+      toggle(index.row());
+    } else {
+      choose(index.row());
+    }
   });
 }
 
@@ -297,17 +339,24 @@ void SearchList::setItems(const std::vector<MenuItem>& items, bool preferCurrent
   search_->clear();
   rows_->clear();
   start_ = -1;
-  static_cast<RowDelegate*>(rows_->itemDelegate())->icons = std::any_of(
+  auto* delegate = static_cast<RowDelegate*>(rows_->itemDelegate());
+  delegate->icons = std::any_of(
       items.begin(), items.end(), [](const MenuItem& item) { return !item.row.icon.isNull(); });
+  delegate->boxes = std::any_of(items.begin(), items.end(), [](const MenuItem& item) {
+    return item.row.checked.has_value();
+  });
+  if (delegate->boxes) {
+    (new QListWidgetItem(rows_))->setData(kItemRole, kMatches);
+  }
   QString group;
   for (size_t index = 0; index < items.size(); ++index) {
     const SearchItem& item = items[index].row;
-    if (preferCurrent && start_ < 0 && item.current) {
+    if (preferCurrent && start_ < 0 && (item.current || item.checked.value_or(false))) {
       start_ = static_cast<int>(index);
     }
     if (!item.group.isEmpty() && item.group != group) {
       auto* header = new QListWidgetItem(item.group, rows_);
-      header->setData(kItemRole, -1);
+      header->setData(kItemRole, kHeader);
       header->setFlags(Qt::NoItemFlags);
     }
     group = item.group;
@@ -316,6 +365,9 @@ void SearchList::setItems(const std::vector<MenuItem>& items, bool preferCurrent
     row->setData(kDetailRole, item.detail);
     row->setData(kCurrentRole, item.current);
     row->setData(kShortcutRole, item.shortcut);
+    if (item.checked) {
+      row->setData(kCheckedRole, *item.checked);
+    }
     row->setToolTip(item.toolTip);
     if (!item.enabled) {
       row->setFlags(Qt::NoItemFlags);
@@ -334,6 +386,20 @@ void SearchList::setPlaceholder(const QString& text) {
   setFocusProxy(text.isEmpty() ? static_cast<QWidget*>(rows_) : search_);
 }
 
+void SearchList::setChecked(int index, bool checked) {
+  for (int row = 0; row < rows_->count(); ++row) {
+    if (rows_->item(row)->data(kItemRole).toInt() == index) {
+      rows_->item(row)->setData(kCheckedRole, checked);
+    }
+  }
+}
+
+void SearchList::setMatchesRow(const QString& label, int limit) {
+  matchesLabel_ = label;
+  matchesLimit_ = limit;
+  filter(search_->text());
+}
+
 void SearchList::takeFocus() {
   focusProxy()->setFocus(Qt::PopupFocusReason);
 }
@@ -343,7 +409,7 @@ QSize SearchList::sizeHint() const {
   const auto* delegate = static_cast<const RowDelegate*>(rows_->itemDelegate());
   int width = search_->isHidden() ? 0 : kSearchWidth;
   for (int row = 0; row < rows_->count(); ++row) {
-    if (rows_->item(row)->data(kItemRole).toInt() >= 0) {
+    if (rows_->item(row)->data(kItemRole).toInt() != kHeader) {
       width = std::max(width, delegate->rowWidth(rows_->model()->index(row, 0), rows_->font()));
     }
   }
@@ -374,6 +440,8 @@ bool SearchList::eventFilter(QObject* watched, QEvent* event) {
     moveHighlight(key->key() == Qt::Key_Down ? 1 : -1);
   } else if (key->key() == Qt::Key_Escape) {
     emit canceled();
+  } else if (key->modifiers().testFlag(Qt::ShiftModifier)) {
+    toggle(rows_->currentRow());
   } else {
     choose(rows_->currentRow());
   }
@@ -389,7 +457,10 @@ void SearchList::filter(const QString& search) {
   for (int row = 0; row < rows_->count(); ++row) {
     QListWidgetItem* item = rows_->item(row);
     const int index = item->data(kItemRole).toInt();
-    if (index < 0) {
+    if (index == kMatches) {
+      continue;
+    }
+    if (index == kHeader) {
       if (header) {
         header->setHidden(!groupShown);
       }
@@ -414,6 +485,15 @@ void SearchList::filter(const QString& search) {
   if (header) {
     header->setHidden(!groupShown);
   }
+  if (rows_->count() > 0 && rows_->item(0)->data(kItemRole).toInt() == kMatches) {
+    const int count = static_cast<int>(matches().size());
+    const bool offered =
+        !search.isEmpty() && !matchesLabel_.isEmpty() && count >= 2 && count <= matchesLimit_;
+    if (offered) {
+      rows_->item(0)->setText(matchesLabel_.arg(count));
+    }
+    rows_->item(0)->setHidden(!offered);
+  }
   // Nothing typed: the start row, else the first that can be chosen. Then the best
   // match: the first.
   highlight(search.isEmpty() && start >= 0 ? start : first);
@@ -434,7 +514,7 @@ void SearchList::highlight(int row) {
     return;
   }
   // The first row of a group brings its header into view.
-  if (row > 0 && rows_->item(row - 1)->data(kItemRole).toInt() < 0) {
+  if (row > 0 && rows_->item(row - 1)->data(kItemRole).toInt() == kHeader) {
     rows_->scrollToItem(rows_->item(row - 1));
   }
 }
@@ -449,7 +529,32 @@ void SearchList::moveHighlight(int step) {
 }
 
 void SearchList::choose(int row) {
-  if (row >= 0 && row < rows_->count() && selectable(row)) {
-    emit chosen(rows_->item(row)->data(kItemRole).toInt());
+  if (row < 0 || row >= rows_->count() || !selectable(row)) {
+    return;
   }
+  const int index = rows_->item(row)->data(kItemRole).toInt();
+  if (index == kMatches) {
+    emit matchesChosen(matches());
+  } else {
+    emit chosen(index);
+  }
+}
+
+void SearchList::toggle(int row) {
+  if (row >= 0 && row < rows_->count() && selectable(row) &&
+      rows_->item(row)->data(kCheckedRole).isValid()) {
+    emit toggled(rows_->item(row)->data(kItemRole).toInt());
+  } else {
+    choose(row);
+  }
+}
+
+std::vector<int> SearchList::matches() const {
+  std::vector<int> indices;
+  for (int row = 0; row < rows_->count(); ++row) {
+    if (selectable(row) && rows_->item(row)->data(kCheckedRole).isValid()) {
+      indices.push_back(rows_->item(row)->data(kItemRole).toInt());
+    }
+  }
+  return indices;
 }

@@ -97,7 +97,7 @@ public:
   /// (label, color) row per category in ascending value order. Emits nothing.
   void setCategories(const std::vector<PaletteOption>& palettes,
                      const QString& current,
-                     const std::vector<std::pair<QString, QColor>>& entries);
+                     const std::vector<LegendEntry>& entries);
 
   /// The field's full range and the histogram of its values over it.
   void setRange(double min, double max, std::vector<size_t> histogram);

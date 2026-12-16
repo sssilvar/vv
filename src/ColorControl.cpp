@@ -95,7 +95,7 @@ void ColorControl::showCategoryMenu(int entry, const QPoint& globalPos) {
   if (index >= catEntries_.size()) {
     return;
   }
-  const QColor current = catEntries_[index].second;
+  const QColor current = catEntries_[index].color;
   Menu* menu = Menu::of(this);
   const auto pick = [this, menu, entry](const QColor& color) {
     menu->dismiss();
@@ -120,7 +120,7 @@ void ColorControl::showCategoryMenu(int entry, const QPoint& globalPos) {
   auto* grid = new QGridLayout(panel);
   grid->setContentsMargins(6, 4, 6, 6);
   grid->setSpacing(6);
-  auto* heading = new QLabel(QStringLiteral("Color for ") + catEntries_[index].first, panel);
+  auto* heading = new QLabel(QStringLiteral("Color for ") + catEntries_[index].text(), panel);
   heading->setAlignment(Qt::AlignHCenter);
   grid->addWidget(heading, 0, 0, 1, kSwatchColumns);
   const auto addSwatch = [&](int row, int column, const QColor& color) {

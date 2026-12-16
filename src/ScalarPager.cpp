@@ -16,7 +16,6 @@ constexpr int kListIconSize = 14;
 constexpr int kListIconGap = 2;
 constexpr int kBadgeGap = 6;
 constexpr int kStepIconSize = 20;
-constexpr int kSplitIconSize = 16;
 constexpr int kMargin = 6;
 
 enum class Direction { Previous, Next };
@@ -32,13 +31,6 @@ Metrics metricsFor(PagerPlacement placement) {
   return placement == PagerPlacement::Capsule ? Metrics{236, 36} : Metrics{160, 32};
 }
 } // namespace
-
-QString facetPageLabel(std::size_t first, std::size_t count, std::size_t total) {
-  if (count == 1) {
-    return QStringLiteral("Field %1 of %2").arg(first + 1).arg(total);
-  }
-  return QStringLiteral("Fields %1–%2 of %3").arg(first + 1).arg(first + count).arg(total);
-}
 
 SpaceAction spaceAction(Qt::KeyboardModifiers modifiers, bool timeSeries) {
   if (modifiers.testFlag(kStepBackModifier)) {
@@ -84,17 +76,31 @@ ScalarPager::ScalarPager(PagerPlacement placement, SpaceAction space, QWidget* p
   row->setContentsMargins(capsule ? kMargin : 0, kMargin, capsule ? kMargin : 0, kMargin);
   row->setSpacing(capsule ? 4 : 2);
 
-  const auto makeButton = [this, &metrics](Direction direction) {
+  const auto spaceWith = [](Qt::KeyboardModifier modifier) {
+    return QKeySequence(static_cast<int>(modifier) | Qt::Key_Space)
+        .toString(QKeySequence::NativeText);
+  };
+  const auto makeButton = [&](Direction direction) {
+    const bool forward = direction == Direction::Next;
     auto* button = new QToolButton(this);
     button->setObjectName("scalarPagerStep");
-    button->setIcon(lucideIcon(
-        direction == Direction::Next ? Lucide::ChevronRight : Lucide::ChevronLeft, kStepIconSize));
+    button->setIcon(
+        lucideIcon(forward ? Lucide::ChevronRight : Lucide::ChevronLeft, kStepIconSize));
     button->setIconSize(QSize(kStepIconSize, kStepIconSize));
     // Keeps focus on the viewport, so Space keeps working instead of pressing the button.
     button->setFocusPolicy(Qt::NoFocus);
     button->setFixedSize(metrics.buttonSize, metrics.buttonSize);
-    const int step = direction == Direction::Next ? 1 : -1;
-    connect(button, &QToolButton::clicked, this, [this, step]() { emit stepRequested(step); });
+    const QString name = forward ? QStringLiteral("Next field") : QStringLiteral("Previous field");
+    QString keys = spaceWith(kStepBackModifier);
+    if (forward) {
+      keys =
+          space == SpaceAction::NextField ? QStringLiteral("Space") : spaceWith(Qt::ShiftModifier);
+    }
+    button->setAccessibleName(name);
+    button->setToolTip(QStringLiteral("%1 (%2)").arg(name, keys));
+    connect(button, &QToolButton::clicked, this, [this, forward]() {
+      emit stepRequested(forward ? 1 : -1);
+    });
     return button;
   };
 
@@ -144,46 +150,32 @@ ScalarPager::ScalarPager(PagerPlacement placement, SpaceAction space, QWidget* p
   }
   connect(name_, &QToolButton::clicked, this, [this]() { emit listRequested(); });
 
-  const auto spaceWith = [](Qt::KeyboardModifier modifier) {
-    return QKeySequence(static_cast<int>(modifier) | Qt::Key_Space)
-        .toString(QKeySequence::NativeText);
-  };
-  previousKeys_ = spaceWith(kStepBackModifier);
-  nextKeys_ =
-      space == SpaceAction::NextField ? QStringLiteral("Space") : spaceWith(Qt::ShiftModifier);
   previous_ = makeButton(Direction::Previous);
   next_ = makeButton(Direction::Next);
-  split_ = new QToolButton(this);
-  split_->setObjectName("scalarPagerStep");
-  split_->setAccessibleName(QStringLiteral("Split view"));
-  split_->setToolTip(QStringLiteral("Split view: a tile per field (T)"));
-  split_->setIcon(lucideIcon(Lucide::LayoutGrid, kSplitIconSize));
-  split_->setIconSize(QSize(kSplitIconSize, kSplitIconSize));
-  split_->setCheckable(true);
-  split_->setFocusPolicy(Qt::NoFocus);
-  split_->setFixedSize(metrics.buttonSize, metrics.buttonSize);
-  connect(split_, &QToolButton::clicked, this, [this](bool split) { emit splitRequested(split); });
+  explode_ = new QToolButton(this);
+  explode_->setObjectName("scalarPagerStep");
+  explode_->setAccessibleName(QStringLiteral("Exploded view"));
+  explode_->setToolTip(QStringLiteral("Exploded view: every field side by side (T)"));
+  explode_->setIcon(lucideIcon(Lucide::LayoutGrid, kStepIconSize));
+  explode_->setIconSize(QSize(kStepIconSize, kStepIconSize));
+  explode_->setCheckable(true);
+  explode_->setFocusPolicy(Qt::NoFocus);
+  explode_->setFixedSize(metrics.buttonSize, metrics.buttonSize);
+  connect(explode_, &QToolButton::clicked, this, [this]() { emit explodeRequested(); });
   row->addWidget(previous_);
   row->addWidget(name_);
   row->addWidget(next_);
-  row->addWidget(split_);
-  setStepNames(QStringLiteral("Previous field"), QStringLiteral("Next field"));
+  row->addWidget(explode_);
   fitName();
 }
 
-void ScalarPager::setSplit(bool split) {
-  split_->setChecked(split);
+void ScalarPager::setExploded(bool exploded, bool several) {
+  explode_->setChecked(exploded && several);
+  explode_->setEnabled(several);
 }
 
 void ScalarPager::setActive(bool active) {
   overlay::setStyleFlag(this, "active", active);
-}
-
-void ScalarPager::setStepNames(const QString& previous, const QString& next) {
-  previous_->setAccessibleName(previous);
-  previous_->setToolTip(QStringLiteral("%1 (%2)").arg(previous, previousKeys_));
-  next_->setAccessibleName(next);
-  next_->setToolTip(QStringLiteral("%1 (%2)").arg(next, nextKeys_));
 }
 
 void ScalarPager::fitName() {
@@ -201,6 +193,9 @@ void ScalarPager::setPage(const QString& title, const QString& detail, int posit
   position_->ensurePolished();
   pageTitle_ = title;
   pageDetail_ = detail;
+  positioned_ = count > 0;
+  previous_->setEnabled(positioned_);
+  next_->setEnabled(positioned_);
   // As wide as the last position, so paging never resizes the pager.
   position_->setText(QStringLiteral("%1 / %1").arg(count));
   position_->setMinimumWidth(position_->sizeHint().width());
@@ -212,11 +207,11 @@ QSize ScalarPager::fitWidth(int width) {
   widthLimit_ = width;
   int nameWidth = metricsFor(placement_).nameWidth;
   if (placement_ == PagerPlacement::Capsule) {
-    position_->show();
+    position_->setVisible(positioned_);
     text_->setFixedWidth(0);
     fitName();
     int available = width - sizeHint().width();
-    if (available < 80) {
+    if (available < 80 && positioned_) {
       position_->hide();
       fitName();
       available = width - sizeHint().width();
@@ -227,12 +222,14 @@ QSize ScalarPager::fitWidth(int width) {
   const int titleWidth = std::max(0, nameWidth - kListIconSize - kListIconGap);
   const QString shown = title_->fontMetrics().elidedText(pageTitle_, Qt::ElideMiddle, titleWidth);
   title_->setText(shown);
-  const int detailWidth = placement_ == PagerPlacement::Capsule
-                              ? nameWidth
-                              : nameWidth - position_->minimumWidth() - kBadgeGap;
+  int detailWidth = nameWidth;
+  if (placement_ == PagerPlacement::PlaybackBar) {
+    position_->setVisible(positioned_);
+    detailWidth -= positioned_ ? position_->minimumWidth() + kBadgeGap : 0;
+  }
   detail_->setText(detail_->fontMetrics().elidedText(pageDetail_, Qt::ElideRight, detailWidth));
   fitName();
-  const QString hint = QStringLiteral("Show every field");
+  const QString hint = QStringLiteral("Choose the fields shown");
   name_->setToolTip(shown == pageTitle_ ? hint : pageTitle_ + QLatin1Char('\n') + hint);
   return sizeHint();
 }

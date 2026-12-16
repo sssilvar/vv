@@ -1,6 +1,6 @@
 #pragma once
 
-#include "AnnotationBar.h"
+#include "Labels.h"
 #include "MeshLoading.h"
 #include "MeshRenderer.h"
 #include "ScalarVizUtils.h"
@@ -18,13 +18,14 @@
 #include <utility>
 #include <vector>
 
+class BrushBar;
+class KeyHints;
+struct LabelCheck;
 class ColorBarWidget;
 class ColorPanel;
 class ColorControl;
 class CommandPalette;
-class FieldChip;
 class Menu;
-class KeyHints;
 class LayersPanel;
 struct LayerVisibilityChange;
 class Notice;
@@ -52,25 +53,25 @@ class TemporalSource;
 struct UpdateButton;
 
 struct ViewerOptions {
-  PaneMode mode = PaneMode::Single; // how every file's pane opens
   // Pinned color range: overrides the data/sampled range for every continuous
   // field, so a wavefront keeps the same colors across frames and files.
   std::optional<std::array<double, 2>> fixedRange;
-  bool commonCatLut = false;
+  // Show the first page of fields side by side in each file.
+  bool explode = false;
   bool annotate = false;
+  bool commonCatLut = false;
 };
 
 bool writeMesh(vtkDataSet* mesh, const QString& format, const QString& path);
 
 class QWidget;
-class vtkCellPicker;
-class vtkLookupTable;
+class vtkDataArray;
 class vtkGenericOpenGLRenderWindow;
 class QMouseEvent;
 
 // Main application window: owns the VTK viewport, the overlay widgets (tool
 // rail, layers, color and style panels, each pane's pager and legends, probe
-// cards, playback and annotation bars) and all viewer state.
+// cards, playback and brush bars) and all viewer state.
 class ViewerWindow : public QMainWindow {
   Q_OBJECT
 public:
@@ -103,6 +104,7 @@ private:
   QWidget* buildSliceViews(QWidget* parent); // the column beside the 3-D view
   void refreshSliceViews();                  // and the 3-D view's planes
   void setupPanes(const ScalarField& field = {});
+  ScalarPager* makePager(std::optional<size_t> capsule);
   ColorBarWidget* makeLegend(size_t tile);
   void connectColors(ColorControl* control, std::optional<size_t> tile);
   void fillLayersPanel();
@@ -110,60 +112,95 @@ private:
   void buildRail();
   void setupPlayback();
 
-  void setAnnotating(bool on); // from the rail's Annotate action
-  void setupAnnotation();      // on first entry: label array, colors, picker, bar, hints
-  void bindLabelArray();
-  AnnotationTool activeTool() const; // the held key's, else the one chosen on the bar
-  void applyTool();                  // after the active tool changed
-  void setPaintHold(bool active, bool erase);
-  // Handle a pointer event over the viewport while annotating; returns true if
-  // consumed (so the VTK camera does not also react).
-  bool handleAnnotatePointer(QMouseEvent* event);
-  vtkIdType annotationCellAt(const QPointF& pos);       // primary mesh cell under pos, or -1
-  void paintAtWidgetPos(const QPointF& pos, int label); // label 0 writes what Erase does
-  void endStroke();                                     // onto the undo stack
-  void updateBrushPreview(const QPointF& pos);          // faded overlay of cells a click would hit
-  void refreshBrushPreview(); // at the pointer, after the tool, label or brush changed
-  void clearBrushPreview();
-  void pickLabel(int label);
+  // Selection survives leaving annotation. Only an active tool can start a stroke.
+  struct LabelSelection {
+    size_t field = 0;
+    double value = 0.0;
+  };
+  struct LabelEdit {
+    size_t field = 0;
+    TupleChanges values;                      // what the edit overwrote
+    std::optional<std::vector<Label>> labels; // previous list, only if changed
+    bool wasClean = false;                    // undoing this edit returns to the saved state
+  };
+  // One file without playback. Only its first part can be annotated and exported.
+  bool paintable() const;
+  bool labelsEditable(size_t field) const;
+  vtkDataArray* labelArray(size_t field) const;
+  // What text typed for a label would do; entry -1 is a new label.
+  LabelCheck
+  checkLabel(size_t field, int entry, const QString& text, Label* parsed = nullptr) const;
+  // Takes text typed for a label: adds it, renames it, moves its cells to another value
+  // or merges it into the label that has that value.
+  void typeLabel(size_t field, int entry, const QString& text);
+  // One undo step. Most strokes only change tuples, not the label list.
+  void changeLabels(size_t field,
+                    std::optional<std::vector<Label>> labels,
+                    TupleChanges values = {},
+                    const QString& message = {});
+  void moveLabel(size_t field, int from, int to);
+  void mergeLabel(size_t field, double from, double into);
+  void removeLabel(size_t field, double value); // one the mesh lacks
+  void showLabelMenu(size_t tile, int entry, const QRect& row);
+  std::optional<LabelSelection> firstLabel(size_t field) const;
+  void selectLabel(size_t field, int entry);
+  bool annotating() const {
+    return beforeAnnotation_.has_value();
+  }
+  ColorBarWidget* annotationLegend() const;
+  void beginAnnotation(size_t field);
+  void endAnnotation();
+  void toggleBrush();
+  void undoLabels();
+  void syncEditActions();
+  void cycleComparisons();
+  bool painting() const;
+  std::optional<double> brushValue(Qt::MouseButton button) const;
+  bool updateTool(); // true when a preview change already rendered the scene
+  void updateBorders();
+  void syncBrush(); // the cursor, bar, keys, outline and legends after a mode change or edit
+  // A pointer event over the view while annotating; true when a stroke took it, so
+  // the camera does not also react.
+  bool handleBrushPointer(QMouseEvent* event);
+  std::vector<vtkIdType> brushCells(const QPointF& pos); // of the first mesh; none off it
+  void paintCells(const std::vector<vtkIdType>& ids);
+  void endStroke();                            // onto the undo stack
+  bool updateBrushPreview(const QPointF& pos); // faded overlay of cells a click would hit
+  bool refreshBrushPreview();                  // at the pointer, after the label or brush changed
+  bool clearBrushPreview();
   void setBrushRings(int rings);
-  void undoStroke();
   enum class SaveMode { InPlace, NewFile };
   // InPlace replaces the opened file, or asks for a file when vv cannot write it back;
   // false when canceled or not written.
   bool saveMesh(SaveMode mode);
   QString inPlacePath() const; // empty when the opened file cannot be written back
-  void syncAnnotateKeys();
-  // Compare maps: other fields of the file beside the painted view while annotating.
-  std::vector<size_t> compareCandidates() const; // the file's fields but the painted one
-  void setCompareMaps(size_t count);             // keeping each slot's field, then applies them
-  void applyCompare();        // to the renderer and the bar; the outline is set up on first use
-  void updateRegionBorders(); // the outline, from the labels
-  void labelsChanged();       // after a stroke or undo wrote them: recolors, outlines, renders
-  void openCompareList(size_t slot);
-  void layoutCompareOverlays();               // each map's chip, and the lines between the views
-  bool inPaintTile(const QPointF& pos) const; // over the view painting writes from
 
   std::optional<size_t> paneAt(const QPointF& pos) const; // pos in vtkWidget_
-  void setActivePane(size_t pane);      // the one Space, the Color panel and the palette act on
-  void stepPane(size_t pane, int step); // +1 forward, -1 back, wrapping
-  void showField(size_t pane, int position); // in the pane's fields; -1 is plain geometry
-  void setPaneSplit(size_t pane, bool split);
-  void showPaneMenu(size_t pane, const QPoint& globalPos);
+  void setActivePane(size_t pane); // the one Space, the Color panel and the palette act on
+  // The pane's next field, or previous for -1, plain geometry among them, wrapping; a
+  // pane showing several fields keeps them.
+  void stepPane(size_t pane, int step);
+  // The scene fields the pane shows, a tile each in this order; none is plain geometry.
+  void showFields(size_t pane, const std::vector<size_t>& fields, int page = 0);
+  void showPage(size_t pane, int page);
+  // Exploded view: every field of the pane as tiles, as many as fit; again, back to one.
+  void explode(size_t pane);
+  bool exploded(size_t pane) const;
+  // The tile's field trades places with that of the pane's tile at pos in vtkWidget_.
+  void moveTile(size_t tile, const QPoint& pos);
+  void showPaneMenu(size_t pane, const QPoint& globalPos); // among several files
   // After the tiles changed what they show: the frames' arrays, legends, pagers, the
   // Color panel, the overlays' layout, the probe and the trace.
   void panesChanged();
   void fieldChanged(size_t field); // after its colors changed, wherever it shows
   void syncPager(size_t pane);
   void syncLegend(size_t tile);
-  void syncSplitAction();
   void syncLayoutMetrics(); // what the bars and pagers take from the panes
   void streamShownFields(); // a time series reads only the arrays its tiles show
+  // Where the first field the pane shows is among its fields; -1 for plain geometry.
+  static int shownPosition(const Pane& pane);
   SearchItem fieldItem(size_t pane, int position) const; // as the pager and lists show it
   void openFieldList(size_t pane);
-  // The field list over anchor, which stays its anchor; choose takes the row picked.
-  void
-  openList(QWidget* anchor, const std::vector<SearchItem>& items, std::function<void(int)> choose);
   void togglePalette();
   std::vector<MenuItem> paletteItems(); // fields, colormaps or palettes, and commands
   // The field the Color panel and the palette's colors edit: the active pane's, while
@@ -180,8 +217,7 @@ private:
   void updateColorRange(); // the panel's range and histogram, from the loaded data
   void setSurfaceLook(const SurfaceLook& look); // on the meshes and the Style panel
 
-  bool paintArmed() const;               // annotation's pencil is on, so the pointer paints
-  QCursor sceneCursor() const;           // over the view while not painting
+  QCursor sceneCursor() const;           // over the view when the brush is idle
   void requestProbe(const QPointF& pos); // reads under pos on the next event-loop turn
   void refreshProbe(); // reads again where the card shows, after the view or data changed
   void hideProbe();
@@ -208,7 +244,8 @@ private:
   MeshLoadResult load_;
   ViewerOptions options_;
   std::optional<size_t> resultMesh_;
-  std::vector<QAction*> saveKeys_;
+  QAction* save_ = nullptr;
+  QAction* saveAs_ = nullptr;
   std::vector<std::array<double, 3>> partColors_;
 
   MeshRenderer renderer_;
@@ -221,10 +258,11 @@ private:
   QAction* colorAction_ = nullptr;
   QAction* styleAction_ = nullptr;
   QAction* probeAction_ = nullptr;
-  QAction* annotateAction_ = nullptr;
-  QAction* splitAction_ = nullptr; // the active pane's mode
-  QAction* linkAction_ = nullptr;  // among several files: panes follow each other's field
-  QActionGroup* panels_ = nullptr; // Layers, Color and Style: one open at a time
+  QAction* brushAction_ = nullptr;   // opens annotation for a single file without playback
+  QAction* fieldsAction_ = nullptr;  // opens the active pane's field list
+  QAction* explodeAction_ = nullptr; // the active pane's fields all at once, and back to one
+  QAction* linkAction_ = nullptr;    // among several files: panes follow each other's field
+  QActionGroup* panels_ = nullptr;   // Layers, Color and Style: one open at a time
   CommandPalette* palette_ = nullptr;
   std::vector<ProbeCard*> probeCards_;
   Notice* notice_ = nullptr;
@@ -239,6 +277,7 @@ private:
   struct PaneUi {
     ScalarPager* pager = nullptr; // null without a field to page through
     PanelLabel* label = nullptr;  // among several files
+    int page = 0;                 // one-based in a multi-page exploded view, otherwise zero
   };
   std::vector<PaneUi> paneUi_;           // parallel to the renderer's panes
   std::vector<ColorBarWidget*> legends_; // parallel to the renderer's tiles
@@ -268,30 +307,17 @@ private:
   int playAnchorStep_ = 0;
   int currentPlaybackStep_ = 0;
 
-  // Annotation state, set up on first entry and kept after leaving.
-  bool annotating_ = false;
-  AnnotationBar* annotationBar_ = nullptr;
-  KeyHints* keyHints_ = nullptr;
-  std::vector<QAction*> annotateKeys_;           // 1 to 9, + and −, undo: live while annotating
-  AnnotationTool tool_ = AnnotationTool::Rotate; // chosen on the bar
-  std::optional<AnnotationTool> heldTool_;       // while A or E is held
-  int currentLabel_ = 1;
+  std::optional<LabelSelection> selection_;
+  std::optional<std::vector<size_t>> beforeAnnotation_; // original fields while annotating
+  std::vector<LabelEdit> undo_;
+  std::optional<double> strokeValue_; // fixed at press, even when a held tool changes
+  TupleChanges stroke_;               // what the stroke in progress overwrote
   int brushRings_ = 3;
-  std::optional<int> strokeValue_; // what the stroke in progress writes
-  vtkSmartPointer<vtkCellPicker> picker_;
-  vtkSmartPointer<vtkLookupTable> labelLut_; // fixed value→color, stable while painting
-  ScalarField labelField_{"label", FieldAssociation::Cell}; // what strokes write
-  class vtkDataArray* labelArray_ = nullptr;                // owned by the mesh
-  std::vector<double> labelValues_; // [0] is what Erase writes, [i] what label i writes
-  double labelRange_[2] = {0.0, 1.0};
+  BrushBar* brushBar_ = nullptr;
+  KeyHints* keyHints_ = nullptr;
+  std::vector<QAction*> brushKeys_; // live while annotating
+  QAction* undoKey_ = nullptr;
   vtkSmartPointer<class vtkActor> previewActor_; // faded hover overlay of the brush footprint
-  // Compare maps: each slot's field, kept for the next entry, and how many show.
-  std::vector<size_t> compareFields_;
-  size_t compareCount_ = 0;
-  std::vector<FieldChip*> compareChips_;  // per slot, over its tile
-  std::vector<QWidget*> compareDividers_; // left of the maps, then between them
-  std::unique_ptr<RegionBorders> regionBorders_;
-  // Undo: each stroke records the (tuple, previous value) pairs it changed.
-  std::vector<std::pair<long long, double>> currentStroke_;
-  std::vector<std::vector<std::pair<long long, double>>> undoStack_;
+  std::pair<size_t, vtkMTimeType> borderSource_;
+  std::unique_ptr<RegionBorders> regionBorders_; // found when an outline is first needed
 };
