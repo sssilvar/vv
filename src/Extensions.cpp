@@ -1,6 +1,8 @@
 #include "Extensions.h"
 
 #include "ExtensionMenu.h"
+#include "Notice.h"
+#include "Question.h"
 #include "ViewerWindow.h"
 
 #include <QAction>
@@ -12,10 +14,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMessageBox>
+#include <QObject>
 #include <QProcess>
-#include <QProgressDialog>
-#include <QPushButton>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -205,6 +205,8 @@ struct Run : QObject {
 
   ~Run() override {
     if (process.state() != QProcess::NotRunning) {
+      // Waiting for a killed process can emit finished during window destruction.
+      disconnect(&process, nullptr, this, nullptr);
       process.kill();
       process.waitForFinished(1000);
     }
@@ -228,17 +230,15 @@ struct Run : QObject {
     const auto& base = extension.scalar.name;
     const bool conflict = scalar.name != base;
     const auto name = QString::fromStdString(base);
-    const auto question = conflict ? "“" + name + "” already exists."
+    const auto question = conflict ? QStringLiteral("“%1” already exists. Keep both to add “%2”.")
+                                         .arg(name, QString::fromStdString(scalar.name))
                                    : "Show " + (name.isEmpty() ? extension.name : name) + "?";
-    QMessageBox ask(QMessageBox::NoIcon, extension.name, question, QMessageBox::Cancel, &window);
-    ask.setWindowModality(Qt::WindowModal);
-    auto* add = ask.addButton(conflict ? "Add as " + QString::fromStdString(scalar.name) : "Show",
-                              QMessageBox::AcceptRole);
-    ask.setDefaultButton(add);
-    auto* replace =
-        conflict ? ask.addButton("Replace " + name, QMessageBox::DestructiveRole) : nullptr;
-    ask.exec();
-    if (replace && ask.clickedButton() == replace) {
+    const Answer answer = ask(&window,
+                              extension.name,
+                              question,
+                              conflict ? "Keep both" : "Show",
+                              conflict ? "Replace" : QString());
+    if (answer == Answer::Other) {
       auto* data = attributes(mesh);
       data->RemoveArray(base.c_str());
       data->GetArray(scalar.name.c_str())->SetName(base.c_str());
@@ -246,7 +246,7 @@ struct Run : QObject {
       scalar.name = base;
       return true;
     }
-    return ask.clickedButton() == add;
+    return answer == Answer::Primary;
   }
 
   QString start(const QString& input) {
@@ -315,23 +315,25 @@ struct Run : QObject {
   QTemporaryDir work;
   QByteArray diagnostics;
   QProcess process;
+  bool canceled = false; // from the notice, while the process ran
 };
 
 void runTransform(ViewerWindow& window, const Extension& extension, QActionGroup* commands) {
   commands->setEnabled(false);
-  auto* progress = new QProgressDialog("Running " + extension.name + "…", "Cancel", 0, 0, &window);
   auto* run = new Run(extension);
-  run->setParent(progress);
-  const auto done = [&window, commands, progress](const QString& error) {
+  run->setParent(&window);
+  // A failure with the extension's own output is read on a card; any other in a notice.
+  const auto done = [&window, commands, run](const QString& error) {
     commands->setEnabled(true);
-    progress->hide();
-    progress->deleteLater();
-    if (!error.isEmpty())
-      QMessageBox::warning(&window, "Extension", error.toHtmlEscaped().replace("\n", "<br>"));
+    window.notice().done();
+    run->deleteLater();
+    if (error.contains('\n'))
+      ask(&window, error.section('\n', 0, 0), error.section('\n', 1));
+    else if (!error.isEmpty())
+      window.notice().post(error, NoticeKind::Error);
   };
-  QObject::connect(progress, &QProgressDialog::canceled, &run->process, &QProcess::kill);
   QObject::connect(
-      &run->process, &QProcess::errorOccurred, progress, [run, done](QProcess::ProcessError error) {
+      &run->process, &QProcess::errorOccurred, run, [run, done](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
           done(run->process.errorString());
       });
@@ -350,27 +352,44 @@ void runTransform(ViewerWindow& window, const Extension& extension, QActionGroup
   const auto changed = [&window, source, revision = source->GetMTime()] {
     return window.activeMesh() != source || source->GetMTime() != revision;
   };
+  const auto present = [&window, run, done, changed, visible = window.isVisible()] {
+    if (run->canceled || (visible && !window.isVisible()))
+      return done({});
+    vtkSmartPointer<vtkDataSet> result;
+    if (const auto error = run->finish(&result); !error.isEmpty())
+      return done(error);
+    // Confirming the result or saving a previous one can close the window.
+    // Clang's analyzer reports a false use-after-free in Qt 5's QPointer destructor.
+    bool active = true;
+    QObject guard;
+    QObject::connect(run, &QObject::destroyed, &guard, [&active] { active = false; });
+    if (!changed()) {
+      const bool accepted = run->confirmResult(window, result);
+      if (!active)
+        return;
+      if (!accepted)
+        return done({});
+    }
+    if (changed())
+      return done("The active mesh changed. Run the extension again.");
+    window.applyResult(result, run->scalar, run->extension.name);
+    if (active)
+      done({});
+  };
   QObject::connect(&run->process,
                    qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                   progress,
-                   [&window, run, progress, done, changed]() {
-                     if (progress->wasCanceled())
-                       return done({});
-                     vtkSmartPointer<vtkDataSet> result;
-                     if (const auto error = run->finish(&result); !error.isEmpty())
-                       return done(error);
-                     progress->reset();
-                     if (!changed() && !run->confirmResult(window, result))
-                       return done({});
-                     if (changed())
-                       return done("The active mesh changed. Run the extension again.");
-                     window.applyResult(result, run->scalar, run->extension.name);
-                     done({});
+                   run,
+                   [&window, present]() {
+                     window.notice().done();
+                     afterQuestion(&window, present);
                    });
+  window.notice().post("Running " + extension.name + "…", NoticeKind::Busy, "Cancel", [run]() {
+    run->canceled = true;
+    run->process.kill();
+  });
   if (const auto error = run->start(input); !error.isEmpty())
     return done(error);
   QTimer::singleShot(kRunTimeoutMs, &run->process, &QProcess::kill);
-  progress->setValue(0);
 }
 
 int buildExtension(QString agent) {

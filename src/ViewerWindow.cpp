@@ -15,6 +15,7 @@
 #include "PanelLabel.h"
 #include "PlaybackBar.h"
 #include "ProbeCard.h"
+#include "Question.h"
 #include "RegionBorders.h"
 #include "ScalarPager.h"
 #include "ScalarVizUtils.h"
@@ -30,7 +31,6 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
-#include <QCheckBox>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QDir>
@@ -43,7 +43,6 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -206,19 +205,6 @@ QRect bottomCenterGeometry(const QWidget* viewport,
   const int x = std::max(kOverlayMargin, (viewport->width() - size.width()) / 2);
   const int y = std::max(kOverlayMargin, bottom - size.height());
   return QRect(QPoint(x, y), size);
-}
-
-// Top center, under a bar along the top while one shows, and inside the view's margins; a
-// long path shortens in the middle, keeping its file name.
-QRect noticeGeometry(const QWidget* viewport, const QWidget* notice, const QWidget* barAbove) {
-  constexpr int kMaxNoticeWidth = 520;
-  const QSize hint = notice->sizeHint();
-  const int width = std::min(
-      {hint.width(), kMaxNoticeWidth, std::max(1, viewport->width() - 2 * kOverlayMargin)});
-  const int top = barAbove && !barAbove->isHidden()
-                      ? barAbove->geometry().bottom() + 1 + kOverlayGap
-                      : kOverlayMargin;
-  return {(viewport->width() - width) / 2, top, width, hint.height()};
 }
 
 std::vector<vtkDataSet*> rawPointers(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes) {
@@ -610,8 +596,6 @@ QRect annotationBarGeometry(const QWidget* viewport, AnnotationBar* bar, const Q
       (viewport->width() - size.width()) / 2, left, std::max(left, right - size.width()));
   return {QPoint(x, kOverlayMargin), size};
 }
-
-const QString kConfirmReplaceKey = QStringLiteral("annotation/confirmReplace");
 
 // The bytes of mesh in the format suffix names: legacy vtk, vtp or vtu. std::nullopt
 // when the writer reports an error, which it can do while Write() returns 1.
@@ -1834,36 +1818,26 @@ bool ViewerWindow::saveMesh(SaveMode mode) {
   auto* pd = vtkPolyData::SafeDownCast(mesh);
   auto* ug = vtkUnstructuredGrid::SafeDownCast(mesh);
   if (!pd && !ug && !resultMesh_) {
-    QMessageBox::warning(this,
-                         QStringLiteral("Save failed"),
-                         QStringLiteral("Only polydata/unstructured-grid meshes can be saved."));
+    notice_->post(QStringLiteral("Only polydata and unstructured grids can be saved"),
+                  NoticeKind::Error);
     return false;
   }
 
   QString path = mode == SaveMode::InPlace ? inPlacePath() : QString();
   if (!path.isEmpty()) {
-    // defaultFormat() rather than the native store, so tests can point it elsewhere.
-    QSettings settings(QSettings::defaultFormat(),
-                       QSettings::UserScope,
-                       QStringLiteral("vv"),
-                       QStringLiteral("vv"));
-    if (!resultMesh_ && settings.value(kConfirmReplaceKey, true).toBool()) {
-      QMessageBox ask(
-          QMessageBox::Question,
-          QStringLiteral("Replace file"),
-          QStringLiteral("Replace %1 with the labeled mesh?").arg(QDir::toNativeSeparators(path)),
-          QMessageBox::Save | QMessageBox::Cancel,
-          this);
-      ask.button(QMessageBox::Save)->setText(QStringLiteral("Replace"));
-      ask.setDefaultButton(QMessageBox::Save);
-      auto* skip = new QCheckBox(QStringLiteral("Don't ask again"), &ask);
-      ask.setCheckBox(skip);
-      if (ask.exec() != QMessageBox::Save) {
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "vv", "vv");
+    const QString key = QStringLiteral("annotation/confirmReplace");
+    if (!resultMesh_ && settings.value(key, true).toBool()) {
+      bool skip = false;
+      if (ask(this,
+              QStringLiteral("Replace the original mesh?"),
+              QDir::toNativeSeparators(path),
+              QStringLiteral("Replace"),
+              {},
+              &skip) != Answer::Primary)
         return false;
-      }
-      if (skip->isChecked()) {
-        settings.setValue(kConfirmReplaceKey, false);
-      }
+      if (skip)
+        settings.setValue(key, false);
     }
   } else if (resultMesh_) {
     path = QFileDialog::getSaveFileName(this,
@@ -1894,8 +1868,10 @@ bool ViewerWindow::saveMesh(SaveMode mode) {
                          : QStringLiteral("vtu");
   }
   if (!writeMesh(mesh, format, path)) {
-    QMessageBox::warning(
-        this, QStringLiteral("Save failed"), QStringLiteral("Could not write ") + path);
+    notice_->post(QStringLiteral("Could not write ") + QDir::toNativeSeparators(path),
+                  NoticeKind::Error,
+                  QStringLiteral("Save as…"),
+                  [this]() { saveMesh(SaveMode::NewFile); });
     return false;
   }
   if (resultMesh_) {
@@ -1904,7 +1880,7 @@ bool ViewerWindow::saveMesh(SaveMode mode) {
     setupWindowTitle();
   }
   setWindowModified(false);
-  notify(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
+  notice_->post(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
   return true;
 }
 
@@ -2060,18 +2036,14 @@ bool ViewerWindow::inPaintTile(const QPointF& pos) const {
 void ViewerWindow::closeEvent(QCloseEvent* event) {
   endStroke();
   if (isWindowModified()) {
-    QMessageBox ask(QMessageBox::Warning,
-                    resultMesh_ ? "Unsaved result" : "Unsaved labels",
-                    resultMesh_ ? "Save this result before closing?"
-                                : "Save the labels you painted before closing?",
-                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
-                    this);
-    if (!resultMesh_)
-      ask.setInformativeText(QStringLiteral("Labels you don't save are lost."));
-    ask.setDefaultButton(QMessageBox::Save);
-    const int answer = ask.exec();
-    if (answer != QMessageBox::Discard &&
-        (answer != QMessageBox::Save || !saveMesh(SaveMode::InPlace))) {
+    const Answer answer =
+        ask(this,
+            resultMesh_ ? QStringLiteral("Save this result before closing?")
+                        : QStringLiteral("Save label changes before closing?"),
+            resultMesh_ ? QString() : QStringLiteral("Labels you don't save are lost."),
+            QStringLiteral("Save"),
+            QStringLiteral("Discard"));
+    if (answer != Answer::Other && (answer != Answer::Primary || !saveMesh(SaveMode::InPlace))) {
       event->ignore();
       return;
     }
@@ -2547,18 +2519,18 @@ void ViewerWindow::syncVectors() {
 // 'v': cycle vector-field glyphs (each 3-component array, then off).
 void ViewerWindow::cycleVectorField() {
   if (vectorFields_.empty()) {
-    notify(QStringLiteral("No vector field in this mesh"), NoticeKind::Error);
+    notice_->post(QStringLiteral("No vector field in this mesh"), NoticeKind::Error);
     return;
   }
   activeVectorIdx_ = (activeVectorIdx_ + 1) % (static_cast<int>(vectorFields_.size()) + 1);
   if (activeVectorIdx_ == static_cast<int>(vectorFields_.size())) {
     activeVectorIdx_ = -1;
     renderer_.setVectorGlyphs("", FieldAssociation::Point);
-    notify(QStringLiteral("Vector glyphs off"), NoticeKind::Info);
+    notice_->post(QStringLiteral("Vector glyphs off"), NoticeKind::Info);
   } else {
     const ScalarField& field = vectorFields_[static_cast<size_t>(activeVectorIdx_)];
     if (renderer_.setVectorGlyphs(field.name, field.association)) {
-      notify(QStringLiteral("Vector glyphs: ") + scalarTitle(field), NoticeKind::Info);
+      notice_->post(QStringLiteral("Vector glyphs: ") + scalarTitle(field), NoticeKind::Info);
     }
   }
   if (vectorsAction_) {
@@ -2784,11 +2756,11 @@ void ViewerWindow::saveSnapshot() {
   const QImage image = snapshotWithLegends(
       vtkWidget_->grabFramebuffer(), vtkWidget_->devicePixelRatioF(), legends_, labels);
   if (!image.save(path, "PNG")) {
-    QMessageBox::warning(
-        this, QStringLiteral("Save failed"), QStringLiteral("Could not write ") + path);
+    notice_->post(QStringLiteral("Could not write ") + QDir::toNativeSeparators(path),
+                  NoticeKind::Error);
     return;
   }
-  notify(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
+  notice_->post(QStringLiteral("Saved ") + QDir::toNativeSeparators(path), NoticeKind::Info);
 }
 
 bool ViewerWindow::paintArmed() const {
@@ -2986,12 +2958,6 @@ void ViewerWindow::onViewportResize() {
   panesChanged();
 }
 
-void ViewerWindow::notify(const QString& text, NoticeKind kind) {
-  notice_->post(text, kind);
-  notice_->setGeometry(noticeGeometry(vtkWidget_, notice_, annotationBar_));
-  stackOverlays();
-}
-
 UpdateButton ViewerWindow::updateButton() {
   if (!updateButton_) {
     updateButton_ = new QToolButton(vtkWidget_);
@@ -3000,7 +2966,7 @@ UpdateButton ViewerWindow::updateButton() {
     stackOverlays();
   }
   return {*updateButton_, [this](const QString& text, bool error) {
-            notify(text, error ? NoticeKind::Error : NoticeKind::Info);
+            notice_->post(text, error ? NoticeKind::Error : NoticeKind::Info);
           }};
 }
 
@@ -3055,7 +3021,8 @@ void ViewerWindow::layoutOverlays() {
   }
   // After the annotation bar, which they go under.
   layoutCompareOverlays();
-  notice_->setGeometry(noticeGeometry(vtkWidget_, notice_, annotationBar_));
+  notice_->setTop(annotating_ ? annotationBar_->geometry().bottom() + 1 + kOverlayGap
+                              : kOverlayMargin);
   stackOverlays();
 }
 

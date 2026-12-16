@@ -189,6 +189,7 @@ add_library(vv_ui STATIC
   src/PanelLabel.cpp
   src/PlaybackBar.cpp
   src/ProbeCard.cpp
+  src/Question.cpp
   src/ScalarPager.cpp
   src/SearchList.cpp
   src/StylePanel.cpp
@@ -210,6 +211,7 @@ add_library(vv_ui STATIC
   src/include/PanelLabel.h
   src/include/PlaybackBar.h
   src/include/ProbeCard.h
+  src/include/Question.h
   src/include/ScalarPager.h
   src/include/SearchList.h
   src/include/StylePanel.h

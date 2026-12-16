@@ -15,6 +15,8 @@
 #include "PanelLabel.h"
 #include "PlaybackBar.h"
 #include "ProbeCard.h"
+#include "Question.h"
+#include "QuestionTesting.h"
 #include "ScalarPager.h"
 #include "StylePanel.h"
 #include "ToolRail.h"
@@ -35,6 +37,8 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QRectF>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QTimer>
@@ -1287,8 +1291,9 @@ private slots:
     QVERIFY(!notice->isVisible());
 
     notice->post(QStringLiteral("Saved /tmp/vv.png"), NoticeKind::Info);
-    notice->setGeometry(QRect(QPoint(100, 16), notice->sizeHint()));
     QVERIFY(notice->isVisible());
+    QCOMPARE(notice->geometry().center().x(), view.rect().center().x());
+    QCOMPARE(notice->y(), 16);
     QCOMPARE(notice->text(), QStringLiteral("Saved /tmp/vv.png"));
     QVERIFY(notice->width() > QFontMetricsF(notice->textFont()).horizontalAdvance(notice->text()));
     QSignalSpy clicked(under, &QPushButton::clicked);
@@ -1304,6 +1309,151 @@ private slots:
     QTest::qWait(450);
     QVERIFY(notice->isVisible());
     QTRY_VERIFY_WITH_TIMEOUT(!notice->isVisible(), 3000);
+  }
+
+  // A busy notice stays, takes the press on its button and returns after a notice posted
+  // over it; an error's button runs once and the error goes.
+  void noticeButtonsRunAndBusyStays() {
+    QWidget view;
+    view.resize(400, 300);
+    auto* notice = new Notice(&view);
+    notice->setDuration(NoticeKind::Info, std::chrono::milliseconds(60));
+    notice->setDuration(NoticeKind::Error, std::chrono::milliseconds(5000));
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto* button = notice->findChild<QToolButton*>();
+    QVERIFY(button);
+    int canceled = 0;
+    int retried = 0;
+
+    notice->post(QStringLiteral("Running smooth…"),
+                 NoticeKind::Busy,
+                 QStringLiteral("Cancel"),
+                 [&]() { ++canceled; });
+    QVERIFY(button->isVisible());
+    QCOMPARE(button->text(), QStringLiteral("Cancel"));
+    QVERIFY(notice->rect().contains(button->geometry()));
+    notice->post(QStringLiteral("Vector glyphs off"), NoticeKind::Info);
+    QVERIFY(!button->isVisible());
+    QTRY_COMPARE_WITH_TIMEOUT(notice->text(), QStringLiteral("Running smooth…"), 3000);
+    QVERIFY(notice->isVisible());
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(canceled, 1);
+    QVERIFY(notice->isVisible());
+    notice->post("Running smooth…", NoticeKind::Busy, "Cancel", [&]() { ++canceled; });
+    notice->done();
+    // The owner of the callback can be gone before the fade has finished.
+    button->click();
+    QCOMPARE(canceled, 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!notice->isVisible(), 3000);
+
+    notice->post(QStringLiteral("Could not write /tmp/a.vtk"),
+                 NoticeKind::Error,
+                 QStringLiteral("Save as…"),
+                 [&]() { ++retried; });
+    QTest::mouseClick(button, Qt::LeftButton);
+    button->click();
+    QCOMPARE(retried, 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!notice->isVisible(), 3000);
+  }
+
+  // Return takes the primary answer, Esc cancels, the other answer sits apart, and a
+  // card with no answer only closes.
+  void questionAnswers() {
+    QWidget view;
+    view.resize(600, 400);
+    QLineEdit under(&view);
+    QAction escape(&view);
+    escape.setShortcut(QKeySequence(Qt::Key_Escape));
+    view.addAction(&escape);
+    QSignalSpy viewEscape(&escape, &QAction::triggered);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    under.setFocus();
+    const auto card = [&view]() {
+      return view.findChild<QWidget*>(QStringLiteral("questionCard"));
+    };
+    const auto asked = [&view](const std::function<void()>& respond,
+                               const QString& primary,
+                               const QString& other) {
+      QTimer::singleShot(0, &view, respond);
+      return ask(
+          &view, QStringLiteral("Save labels?"), QStringLiteral("They are lost."), primary, other);
+    };
+
+    QCOMPARE(asked([&]() { QVERIFY(answerQuestion(&view, QStringLiteral("Discard"))); },
+                   QStringLiteral("Save"),
+                   QStringLiteral("Discard")),
+             Answer::Other);
+    QVERIFY(!card());
+    QCOMPARE(view.focusWidget(), &under);
+    QCOMPARE(asked(
+                 [&]() {
+                   QVERIFY(view.rect().contains(card()->geometry()));
+                   // A question asked meanwhile is canceled, not stacked.
+                   QCOMPARE(ask(&view, QStringLiteral("Again?"), {}, QStringLiteral("Yes")),
+                            Answer::Cancel);
+                   QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+                 },
+                 QStringLiteral("Save"),
+                 QStringLiteral("Discard")),
+             Answer::Primary);
+    QCOMPARE(asked([&]() { QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape); },
+                   QStringLiteral("Save"),
+                   QString()),
+             Answer::Cancel);
+    QCOMPARE(viewEscape.count(), 0);
+    QCOMPARE(asked([&]() { QVERIFY(answerQuestion(&view, QStringLiteral("Close"))); },
+                   QString(),
+                   QString()),
+             Answer::Cancel);
+  }
+
+  void questionKeepsFocusAndActionsInView() {
+    QWidget view;
+    view.resize(480, 260);
+    QLineEdit under(&view);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    under.setFocus();
+    bool skip = false;
+    QTimer::singleShot(0, &view, [&]() {
+      auto* card = view.findChild<QWidget*>("questionCard");
+      auto* checkbox = card->findChild<QCheckBox*>();
+      auto* scroll = card->findChild<QScrollArea*>();
+      const auto* primary = card->findChild<QPushButton*>("sheetPrimary");
+      QTest::mouseClick(
+          view.windowHandle(), Qt::LeftButton, Qt::NoModifier, card->pos() + QPoint(8, 8));
+      const bool stayedOpen = card->isVisible();
+      QTest::keyClick(view.focusWidget(), Qt::Key_Tab);
+      const bool focused = card->isAncestorOf(view.focusWidget());
+      if (checkbox)
+        checkbox->click();
+      const bool answered = answerQuestion(&view, "Replace");
+      QVERIFY(stayedOpen && focused && answered);
+      QVERIFY(view.rect().contains(card->geometry()));
+      QVERIFY(scroll && scroll->verticalScrollBar()->maximum() > 0);
+      QVERIFY(primary && card->rect().contains(primary->geometry()));
+    });
+    QCOMPARE(ask(&view,
+                 "Replace?",
+                 QStringLiteral("Long detail.\n").repeated(100),
+                 "Replace",
+                 {},
+                 &skip),
+             Answer::Primary);
+    QVERIFY(skip);
+    QCOMPARE(view.focusWidget(), &under);
+  }
+
+  void questionCancelsWhenItsWindowIsDestroyed() {
+    auto* view = new QWidget;
+    auto* editor = new QLineEdit(view);
+    view->show();
+    editor->setFocus();
+    QCOMPARE(view->focusWidget(), editor);
+    QTimer::singleShot(0, view, &QObject::deleteLater);
+    QCOMPARE(ask(view, "Save?", {}, "Save"), Answer::Cancel);
   }
 
   void roundedBordersJoinWithoutBrightSpots() {
