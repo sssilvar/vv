@@ -1,16 +1,15 @@
 #include "PlaybackBar.h"
 
 #include "LucideIcon.h"
+#include "Menu.h"
 #include "OverlayStyle.h"
 #include "ScalarPager.h"
 
 #include <QAction>
-#include <QActionGroup>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QHBoxLayout>
 #include <QKeySequence>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -471,28 +470,19 @@ PlaybackBar::PlaybackBar(std::vector<double> times, QWidget* parent) : QWidget(p
   row->addWidget(speedButton_);
   row->addSpacing(6);
 
-  speedMenu_ = new QMenu(speedButton_);
-  overlay::styleMenu(speedMenu_);
-  auto* speedGroup = new QActionGroup(speedMenu_);
-  for (const double multiplier : {1.0, 2.0, 4.0, 8.0, 12.0}) {
-    const QString label = QStringLiteral("%1×").arg(multiplier);
-    QAction* action = speedMenu_->addAction(label);
-    action->setCheckable(true);
-    action->setChecked(multiplier == speed_);
-    speedGroup->addAction(action);
-    connect(action, &QAction::triggered, this, [this, multiplier, label]() {
-      speed_ = multiplier;
-      speedButton_->setText(label);
-      emit speedChanged(speed_);
-    });
-  }
-  // Drop *up*: the bar sits at the bottom of the viewport, so a menu opened
-  // downwards would fall outside the window.
-  // speedGroup is owned by speedMenu_ (Qt parent), which the analyzer doesn't model.
-  // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
   connect(speedButton_, &QToolButton::clicked, this, [this]() {
-    const QSize hint = speedMenu_->sizeHint();
-    speedMenu_->popup(speedButton_->mapToGlobal(QPoint(0, -hint.height() - 4)));
+    std::vector<MenuItem> speeds;
+    for (const double multiplier : {1.0, 2.0, 4.0, 8.0, 12.0}) {
+      SearchItem option;
+      option.text = QStringLiteral("%1×").arg(multiplier);
+      option.current = multiplier == speed_;
+      speeds.push_back({option, [this, multiplier, label = option.text]() {
+                          speed_ = multiplier;
+                          speedButton_->setText(label);
+                          emit speedChanged(speed_);
+                        }});
+    }
+    Menu::of(this)->open(globalRect(speedButton_), MenuSide::Over, std::move(speeds));
   });
 
   loopButton_ = new QToolButton(this);

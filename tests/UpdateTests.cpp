@@ -1,10 +1,10 @@
+#include "MenuTesting.h"
 #include "SelfUpdate.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QDir>
 #include <QMainWindow>
-#include <QMenu>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStatusBar>
@@ -66,16 +66,11 @@ private slots:
     QVERIFY(notice.isEmpty());
     QVERIFY(!window.findChild<QStatusBar*>());
     QCOMPARE(window.centralWidget()->size(), window.size());
-    auto* menu = icon.findChild<QMenu*>();
-    QVERIFY(menu && !menu->isVisible());
+    QVERIFY(!menuRows(&icon));
     QTest::mouseClick(&icon, Qt::LeftButton);
-    QTRY_VERIFY(menu->isVisible());
-    QCOMPARE(menu->actions().size(), 2);
-    QVERIFY(menu->actions().front()->text().contains("99.0.0"));
-    QTest::mouseClick(menu,
-                      Qt::LeftButton,
-                      Qt::NoModifier,
-                      menu->actionGeometry(menu->actions().back()).center());
+    QCOMPARE(menuTexts(&icon).size(), 2);
+    QVERIFY(menuTexts(&icon).front().contains("99.0.0"));
+    QVERIFY(chooseMenuRow(&icon, "Later"));
     QTRY_VERIFY(icon.isHidden());
     QMainWindow sameDay;
     QToolButton sameDayIcon(&sameDay);
@@ -93,16 +88,12 @@ private slots:
     QVERIFY(icon.isVisible() && !manual->isEnabled());
     QTest::mouseClick(&icon, Qt::LeftButton);
     QTRY_VERIFY(manual->isEnabled());
-    QVERIFY(icon.isHidden() && !menu->isVisible() && notice.isEmpty());
+    QVERIFY(icon.isHidden() && !menuRows(&icon) && notice.isEmpty());
 
     manual->trigger();
-    QTRY_VERIFY(menu->isVisible());
-    // The menu outlives both keys. Separate events avoid a false use-after-free
-    // in Qt 5's keyClick guard under clang-analyzer 18.
-    for (auto key : {Qt::Key_Down, Qt::Key_Return}) {
-      QTest::keyPress(menu, key);
-      QTest::keyRelease(menu, key);
-    }
+    QTRY_VERIFY(menuRows(&icon));
+    // The download is the row the menu opens on.
+    QVERIFY(activateMenuRow(menuRows(&icon)));
     QTRY_VERIFY(manual->isEnabled());
     QVERIFY(notice.contains("next launch"));
     QVERIFY(icon.isHidden());

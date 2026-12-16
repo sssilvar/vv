@@ -2,8 +2,10 @@
 #include "ColorPanel.h"
 #include "Extensions.h"
 #include "FieldChip.h"
-#include "FieldList.h"
 #include "LayersPanel.h"
+#include "Menu.h"
+#include "MenuTesting.h"
+#include "OverlayStyle.h"
 #include "PanelLabel.h"
 #include "PlaybackBar.h"
 #include "ProbeCard.h"
@@ -28,7 +30,6 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
@@ -481,8 +482,7 @@ private slots:
     QCOMPARE(hidden->GetTuple1(0), 1.0);
     QVERIFY(!view->activeMesh()->GetPointData()->HasArray("voltage"));
     view->openFieldList(0);
-    view->fieldList_->dismiss();
-    QVERIFY(!view->listAnchor_);
+    QVERIFY(menuRows(view.get()));
 
     auto result = testMeshes(1);
     view->applyResult(result.meshes.meshes.front(), {"voltage"}, "segment");
@@ -918,14 +918,11 @@ private slots:
 
     // A field another map shows trades places, and back.
     view->openCompareList(1);
-    QVERIFY(!view->fieldList_->isHidden());
-    const std::vector<size_t> rows = view->compareCandidates();
-    emit view->fieldList_->pageChosen(
-        static_cast<int>(std::find(rows.begin(), rows.end(), shown) - rows.begin()));
+    const QString shownName = overlay::fromView(view->renderer_.fields()[shown].field.name);
+    QVERIFY(chooseMenuRow(view.get(), shownName));
     QVERIFY(tiles[1].field == other && tiles[2].field == shown);
     view->openCompareList(0);
-    emit view->fieldList_->pageChosen(
-        static_cast<int>(std::find(rows.begin(), rows.end(), shown) - rows.begin()));
+    QVERIFY(chooseMenuRow(view.get(), shownName));
     QVERIFY(tiles[1].field == shown && tiles[2].field == other);
 
     // T steps through the counts.
@@ -1342,13 +1339,11 @@ private slots:
     // A right click on the left mesh offers its view; splitting it leaves the right pane single.
     const QRect left = view->paneUi_[0].label->geometry();
     QTest::mouseClick(view->vtkWidget_, Qt::RightButton, Qt::NoModifier, left.center());
-    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-    QVERIFY(menu);
-    QVERIFY(menu->actions().contains(view->splitAction_));
-    QVERIFY(menu->actions().contains(view->linkAction_));
+    QVERIFY(menuTexts(view.get()).contains(view->splitAction_->text()));
+    QVERIFY(menuTexts(view.get()).contains(view->linkAction_->text()));
     QCOMPARE(view->activePane_, size_t(0));
     QVERIFY(!view->splitAction_->isChecked());
-    menu->close();
+    view->menu_->dismiss();
     view->splitAction_->trigger();
     QCOMPARE(panes[0].mode, PaneMode::Split);
     QCOMPARE(panes[1].mode, PaneMode::Single);
@@ -1771,39 +1766,14 @@ private slots:
     QVERIFY(layout.hidden > 0);
     const int entry = static_cast<int>(layout.entries.size()) - 1;
     QVERIFY(layout.entries.back().isEmpty());
-    bool selected = false;
-    QTimer pick;
-    connect(&pick, &QTimer::timeout, view.get(), [entry, &selected]() {
-      if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
-        if (!selected) {
-          for (QAction* action : menu->actions()) {
-            if (action->data().isValid() && action->data().toInt() == entry) {
-              selected = true;
-              menu->setActiveAction(action);
-              QTest::keyClick(menu, Qt::Key_Return);
-              return;
-            }
-          }
-        } else {
-          for (auto* swatch : menu->findChildren<QToolButton*>()) {
-            if (swatch->toolTip() == QStringLiteral("#ff00ff")) {
-              swatch->click();
-              return;
-            }
-          }
-        }
-      }
-    });
-    pick.start(10);
-    QTimer guard;
-    connect(&guard, &QTimer::timeout, &guard, []() {
-      if (QWidget* popup = QApplication::activePopupWidget()) {
-        popup->close();
-      }
-    });
-    guard.start(5000);
     QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, layout.more.center().toPoint());
-    QVERIFY(selected);
+    QVERIFY(chooseMenuRow(bar, bar->catEntries_[static_cast<size_t>(entry)].first));
+    QVERIFY(menuRows(bar));
+    for (auto* swatch : view->menu_->findChildren<QToolButton*>()) {
+      if (swatch->toolTip() == QStringLiteral("#ff00ff")) {
+        swatch->click();
+      }
+    }
     QCOMPARE(bar->catEntries_[static_cast<size_t>(entry)].second, QColor(Qt::magenta));
     QCOMPARE(regions.back()->catEntries_[static_cast<size_t>(entry)].second, QColor(Qt::magenta));
     QVERIFY(legendsOf(*view, "voltage").front()->catEntries_.empty());

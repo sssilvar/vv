@@ -9,7 +9,6 @@
 #include <optional>
 #include <vector>
 
-class QMenu;
 class QMouseEvent;
 class QPaintEvent;
 class QToolButton;
@@ -129,7 +128,6 @@ private:
   QToolButton* nextButton_ = nullptr;
   PlaybackTimeline* timeline_ = nullptr;
   QToolButton* speedButton_ = nullptr;
-  QMenu* speedMenu_ = nullptr;
   QToolButton* loopButton_ = nullptr;
 };
 

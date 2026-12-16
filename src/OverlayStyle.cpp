@@ -94,6 +94,30 @@ void setupOverlay(QWidget* widget, const QString& name) {
   widget->setCursor(Qt::ArrowCursor);
 }
 
+Popup::Popup(QWidget* parent, const QString& name) : QWidget(parent), card_(new QWidget(this)) {
+  setObjectName(name);
+  setAttribute(Qt::WA_NoMousePropagation);
+  setCursor(Qt::ArrowCursor);
+  setupOverlay(card_, name + QStringLiteral("Card"));
+}
+
+bool Popup::focusNextPrevChild(bool next) {
+  QWidget* start = window()->focusWidget();
+  if (!start || !isAncestorOf(start)) {
+    return QWidget::focusNextPrevChild(next);
+  }
+  QWidget* target = start;
+  do {
+    target = next ? target->nextInFocusChain() : target->previousInFocusChain();
+    if (isAncestorOf(target) && target->isVisible() && target->isEnabled() &&
+        (target->focusPolicy() & Qt::TabFocus)) {
+      target->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+      return true;
+    }
+  } while (target != start);
+  return false;
+}
+
 void setStyleFlag(QWidget* widget, const char* name, bool value) {
   if (widget->property(name).toBool() == value) {
     return;

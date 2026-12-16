@@ -1,6 +1,7 @@
 #include "LayersPanel.h"
 
 #include "LucideIcon.h"
+#include "Menu.h"
 #include "OverlayStyle.h"
 
 #include <QAction>
@@ -8,7 +9,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPoint>
 #include <QResizeEvent>
@@ -340,16 +340,15 @@ void LayersPanel::apply(const Wanted& wanted) {
 }
 
 void LayersPanel::showMenu(size_t file, std::optional<size_t> part, const QPoint& globalPos) {
-  auto* menu = new QMenu(this);
-  menu->setAttribute(Qt::WA_DeleteOnClose);
-  overlay::styleMenu(menu);
-  QAction* showOnly = menu->addAction(QStringLiteral("Show only this"));
-  showOnly->setEnabled(!changes(only(file, part)).empty());
-  connect(showOnly, &QAction::triggered, this, [this, file, part]() { apply(only(file, part)); });
-  QAction* showAll = menu->addAction(QStringLiteral("Show all"));
-  showAll->setEnabled(showAll_->isEnabled());
-  connect(showAll, &QAction::triggered, this, [this]() { apply(everything); });
-  menu->popup(globalPos);
+  SearchItem showOnly;
+  showOnly.text = QStringLiteral("Show only this");
+  showOnly.enabled = !changes(only(file, part)).empty();
+  SearchItem showAll;
+  showAll.text = QStringLiteral("Show all");
+  showAll.enabled = showAll_->isEnabled();
+  Menu::of(this)->openAt(globalPos,
+                         {{showOnly, [this, file, part]() { apply(only(file, part)); }},
+                          {showAll, [this]() { apply(everything); }}});
 }
 
 void LayersPanel::setExpanded(FileRow& file, bool expanded) {

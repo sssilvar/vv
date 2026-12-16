@@ -4,6 +4,7 @@
 #include <QSize>
 #include <QString>
 #include <QWidget>
+#include <functional>
 #include <vector>
 
 class QLabel;
@@ -22,32 +23,35 @@ struct SearchItem {
   QString toolTip;
 };
 
-enum class RowStyle {
-  Stacked, // the detail under the text
-  Inline,  // an icon column, the text, then the detail and the shortcut right-aligned
+/// A row of a menu or of the command palette and what choosing it does.
+struct MenuItem {
+  SearchItem row;
+  std::function<void()> run;
 };
 
-/// A search field over rows, grouped under headers, that typing narrows to those whose
-/// text holds the search, ignoring case, the matched run in bold accent. Up and Down
-/// move the highlight, Return or a click chooses the highlighted row and Esc cancels.
-/// The keys work while the search field has the focus, which the rows never take;
-/// focusing the list focuses the search field.
+/// Rows, grouped under headers, each an optional icon, its text, then its detail and its
+/// shortcut right-aligned. Over them, while a placeholder is set, a search field that
+/// narrows them to the rows whose text holds the search, ignoring case, the matched run
+/// in bold accent. Up and Down move the highlight, Return or a click chooses the
+/// highlighted row and Esc cancels. The search field holds the focus, or the rows
+/// without one; focusing the list focuses whichever takes the keys.
 class SearchList : public QWidget {
   Q_OBJECT
 
 public:
-  explicit SearchList(RowStyle style, QWidget* parent = nullptr);
+  explicit SearchList(QWidget* parent = nullptr);
 
-  /// Replace the rows and clear the search; while it is empty, items[start] is
-  /// highlighted, or the first row that can be chosen when start is -1. Emits nothing.
-  void setItems(const std::vector<SearchItem>& items, int start);
+  /// Replace the rows and clear the search. Highlight the current item when requested,
+  /// otherwise the first row that can be chosen.
+  void setItems(const std::vector<MenuItem>& items, bool preferCurrent);
 
+  /// What the empty search field says; an empty text, as at first, leaves the field out.
   void setPlaceholder(const QString& text);
 
-  /// Give the search field the keyboard focus.
-  void focusSearch();
+  /// Give the keyboard focus to the search field, or to the rows without one.
+  void takeFocus();
 
-  /// The search field and the rows the search shows.
+  /// As tall as the search field and the rows the search shows, as wide as the widest row.
   QSize sizeHint() const override;
 
 signals:
@@ -71,6 +75,7 @@ private:
   void choose(int row);
 
   QLineEdit* search_ = nullptr;
+  QWidget* rule_ = nullptr; // the line under the search field
   QListWidget* rows_ = nullptr;
   QLabel* empty_ = nullptr;
   int start_ = -1;

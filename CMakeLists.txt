@@ -179,10 +179,10 @@ add_library(vv_ui STATIC
   src/Colormaps.cpp
   src/CommandPalette.cpp
   src/FieldChip.cpp
-  src/FieldList.cpp
   src/KeyHints.cpp
   src/LayersPanel.cpp
   src/LucideIcon.cpp
+  src/Menu.cpp
   src/Notice.cpp
   src/OutsidePress.cpp
   src/OverlayStyle.cpp
@@ -200,10 +200,10 @@ add_library(vv_ui STATIC
   src/include/Colormaps.h
   src/include/CommandPalette.h
   src/include/FieldChip.h
-  src/include/FieldList.h
   src/include/KeyHints.h
   src/include/LayersPanel.h
   src/include/LucideIcon.h
+  src/include/Menu.h
   src/include/Notice.h
   src/include/OutsidePress.h
   src/include/OverlayStyle.h

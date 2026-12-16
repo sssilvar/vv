@@ -33,8 +33,9 @@
 
 namespace {
 
-constexpr int kStackedHeight = 40;
-constexpr int kInlineHeight = 34;
+constexpr int kRowHeight = 34;
+constexpr int kSearchWidth = 320; // of a list with a search field, at least
+constexpr int kMaxWidth = 440;
 constexpr int kHeaderHeight = 28;
 constexpr int kRowPadding = 10;
 constexpr int kIconSize = 16;
@@ -93,15 +94,30 @@ void drawText(QPainter* painter,
 
 class RowDelegate : public QStyledItemDelegate {
 public:
-  RowDelegate(RowStyle style, QObject* parent)
-      : QStyledItemDelegate(parent), style_(style),
+  explicit RowDelegate(QObject* parent)
+      : QStyledItemDelegate(parent),
         check_(lucideIcon(Lucide::Check, kCheckSize, overlay::kAccent)) {}
 
+  // Whether the rows keep a column for their icons.
+  bool icons = false;
+
   QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override {
-    if (index.data(kItemRole).toInt() < 0) {
-      return {0, kHeaderHeight};
-    }
-    return {0, style_ == RowStyle::Stacked ? kStackedHeight : kInlineHeight};
+    return {0, index.data(kItemRole).toInt() < 0 ? kHeaderHeight : kRowHeight};
+  }
+
+  // The width that shows the whole row.
+  int rowWidth(const QModelIndex& index, const QFont& font) const {
+    const QFontMetrics small(pixelFont(font, kSmallSize));
+    const QString detail = index.data(kDetailRole).toString();
+    const QString shortcut = index.data(kShortcutRole).toString();
+    int width = 2 * kRowPadding + 2 +
+                QFontMetrics(pixelFont(font, kTextSize))
+                    .horizontalAdvance(index.data(Qt::DisplayRole).toString());
+    width += icons ? kIconSize + kRowPadding : 0;
+    width += detail.isEmpty() ? 0 : 2 * kGap + small.horizontalAdvance(detail) + 1;
+    width += shortcut.isEmpty() ? 0 : kGap + small.horizontalAdvance(shortcut) + 10;
+    width += index.data(kCurrentRole).toBool() ? kGap + kCheckSize : 0;
+    return width;
   }
 
   void paint(QPainter* painter,
@@ -155,7 +171,7 @@ public:
       content.setRight(key.left() - kGap);
     }
     const QString detail = index.data(kDetailRole).toString();
-    if (style_ == RowStyle::Inline && !detail.isEmpty()) {
+    if (!detail.isEmpty()) {
       const QFontMetrics metrics(small);
       // Rounded up: elidedText cuts text a fraction of a pixel too wide.
       const int width =
@@ -169,7 +185,7 @@ public:
                         metrics.elidedText(detail, Qt::ElideRight, width));
       content.setRight(place.left() - 2 * kGap);
     }
-    if (style_ == RowStyle::Inline) {
+    if (icons) {
       const QRect box(
           content.left(), content.center().y() + 1 - kIconSize / 2, kIconSize, kIconSize);
       index.data(Qt::DecorationRole)
@@ -178,39 +194,18 @@ public:
       content.setLeft(box.right() + 1 + kRowPadding);
     }
 
-    const QFont textFont = pixelFont(option.font, kTextSize);
     const QPoint match = index.data(kMatchRole).toPoint();
-    const QColor matchColor = enabled ? overlay::kAccent : text;
-    if (style_ == RowStyle::Inline || detail.isEmpty()) {
-      drawText(painter,
-               content,
-               index.data(Qt::DisplayRole).toString(),
-               textFont,
-               text,
-               match,
-               matchColor);
-    } else {
-      const int textHeight = QFontMetrics(textFont).height();
-      const int detailHeight = QFontMetrics(small).height();
-      const QRect line(content.left(),
-                       content.top() + (content.height() - textHeight - detailHeight) / 2,
-                       content.width(),
-                       textHeight);
-      drawText(
-          painter, line, index.data(Qt::DisplayRole).toString(), textFont, text, match, matchColor);
-      drawText(painter,
-               QRect(line.left(), line.bottom() + 1, line.width(), detailHeight),
-               detail,
-               small,
-               secondary,
-               QPoint(-1, 0),
-               secondary);
-    }
+    drawText(painter,
+             content,
+             index.data(Qt::DisplayRole).toString(),
+             pixelFont(option.font, kTextSize),
+             text,
+             match,
+             enabled ? overlay::kAccent : text);
     painter->restore();
   }
 
 private:
-  RowStyle style_;
   QIcon check_;
 };
 
@@ -232,7 +227,7 @@ public:
 
 } // namespace
 
-SearchList::SearchList(RowStyle style, QWidget* parent) : QWidget(parent) {
+SearchList::SearchList(QWidget* parent) : QWidget(parent) {
   setObjectName("searchList");
   // The search field's font size is the container's to set.
   setStyleSheet(QStringLiteral("QLineEdit#searchListField { background: transparent; border: none;"
@@ -260,13 +255,16 @@ SearchList::SearchList(RowStyle style, QWidget* parent) : QWidget(parent) {
   search_->setPalette(palette);
   search_->installEventFilter(this);
   column->addWidget(search_);
-  setFocusProxy(search_);
 
-  auto* rule = new QFrame(this);
-  rule->setObjectName("searchListRule");
-  rule->setFixedHeight(1);
-  column->addWidget(rule);
-  column->addSpacing(4);
+  // The line under the search field and the gap under the line.
+  rule_ = new QWidget(this);
+  auto* ruleColumn = new QVBoxLayout(rule_);
+  ruleColumn->setContentsMargins(0, 0, 0, 4);
+  auto* line = new QFrame(rule_);
+  line->setObjectName("searchListRule");
+  line->setFixedHeight(1);
+  ruleColumn->addWidget(line);
+  column->addWidget(rule_);
 
   empty_ = new QLabel(QStringLiteral("No matches"), this);
   empty_->setObjectName("searchListEmpty");
@@ -276,17 +274,17 @@ SearchList::SearchList(RowStyle style, QWidget* parent) : QWidget(parent) {
 
   rows_ = new RowList(this);
   rows_->setObjectName("searchListRows");
-  rows_->setItemDelegate(new RowDelegate(style, rows_));
+  rows_->setItemDelegate(new RowDelegate(rows_));
   rows_->setFrameShape(QFrame::NoFrame);
   rows_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   rows_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   rows_->setSelectionMode(QAbstractItemView::SingleSelection);
-  // The search field keeps the focus, so typing always searches.
-  rows_->setFocusPolicy(Qt::NoFocus);
+  rows_->installEventFilter(this);
   rows_->setMouseTracking(true);
   rows_->viewport()->setAttribute(Qt::WA_Hover, true);
   rows_->viewport()->setAutoFillBackground(false);
   column->addWidget(rows_, 1);
+  setPlaceholder({});
 
   connect(search_, &QLineEdit::textChanged, this, &SearchList::filter);
   connect(rows_, &QAbstractItemView::clicked, this, [this](const QModelIndex& index) {
@@ -294,14 +292,19 @@ SearchList::SearchList(RowStyle style, QWidget* parent) : QWidget(parent) {
   });
 }
 
-void SearchList::setItems(const std::vector<SearchItem>& items, int start) {
+void SearchList::setItems(const std::vector<MenuItem>& items, bool preferCurrent) {
   const QSignalBlocker block(search_);
   search_->clear();
   rows_->clear();
-  start_ = start;
+  start_ = -1;
+  static_cast<RowDelegate*>(rows_->itemDelegate())->icons = std::any_of(
+      items.begin(), items.end(), [](const MenuItem& item) { return !item.row.icon.isNull(); });
   QString group;
   for (size_t index = 0; index < items.size(); ++index) {
-    const SearchItem& item = items[index];
+    const SearchItem& item = items[index].row;
+    if (preferCurrent && start_ < 0 && item.current) {
+      start_ = static_cast<int>(index);
+    }
     if (!item.group.isEmpty() && item.group != group) {
       auto* header = new QListWidgetItem(item.group, rows_);
       header->setData(kItemRole, -1);
@@ -324,20 +327,31 @@ void SearchList::setItems(const std::vector<SearchItem>& items, int start) {
 void SearchList::setPlaceholder(const QString& text) {
   search_->setPlaceholderText(text);
   search_->setAccessibleName(text);
+  search_->setVisible(!text.isEmpty());
+  rule_->setVisible(!text.isEmpty());
+  // With a search field the rows never take the focus, so typing always searches.
+  rows_->setFocusPolicy(text.isEmpty() ? Qt::StrongFocus : Qt::NoFocus);
+  setFocusProxy(text.isEmpty() ? static_cast<QWidget*>(rows_) : search_);
 }
 
-void SearchList::focusSearch() {
-  search_->setFocus(Qt::PopupFocusReason);
+void SearchList::takeFocus() {
+  focusProxy()->setFocus(Qt::PopupFocusReason);
 }
 
 QSize SearchList::sizeHint() const {
   ensurePolished();
-  return layout()->sizeHint();
+  const auto* delegate = static_cast<const RowDelegate*>(rows_->itemDelegate());
+  int width = search_->isHidden() ? 0 : kSearchWidth;
+  for (int row = 0; row < rows_->count(); ++row) {
+    if (rows_->item(row)->data(kItemRole).toInt() >= 0) {
+      width = std::max(width, delegate->rowWidth(rows_->model()->index(row, 0), rows_->font()));
+    }
+  }
+  return {std::min(width, kMaxWidth), layout()->sizeHint().height()};
 }
 
 bool SearchList::eventFilter(QObject* watched, QEvent* event) {
-  if (watched != search_ ||
-      (event->type() != QEvent::KeyPress && event->type() != QEvent::ShortcutOverride)) {
+  if (event->type() != QEvent::KeyPress && event->type() != QEvent::ShortcutOverride) {
     return QWidget::eventFilter(watched, event);
   }
   auto* key = static_cast<QKeyEvent*>(event);

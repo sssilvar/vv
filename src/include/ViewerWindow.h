@@ -23,7 +23,7 @@ class ColorPanel;
 class ColorControl;
 class CommandPalette;
 class FieldChip;
-class FieldList;
+class Menu;
 class KeyHints;
 class LayersPanel;
 struct LayerVisibilityChange;
@@ -38,7 +38,7 @@ class ScalarPager;
 class SliceView;
 class VolumeScene;
 class ToolRail;
-struct PaletteItem;
+struct MenuItem;
 struct SearchItem;
 class QAction;
 class QActionGroup;
@@ -161,7 +161,7 @@ private:
   void
   openList(QWidget* anchor, const std::vector<SearchItem>& items, std::function<void(int)> choose);
   void togglePalette();
-  std::vector<PaletteItem> paletteItems(); // fields, colormaps or palettes, and commands
+  std::vector<MenuItem> paletteItems(); // fields, colormaps or palettes, and commands
   // The field the Color panel and the palette's colors edit: the active pane's, while
   // it shows one field.
   std::optional<size_t> colorField() const;
@@ -240,9 +240,7 @@ private:
   std::vector<PaneUi> paneUi_;           // parallel to the renderer's panes
   std::vector<ColorBarWidget*> legends_; // parallel to the renderer's tiles
   size_t activePane_ = 0;
-  FieldList* fieldList_ = nullptr;        // opened from a pager or a compare chip
-  const QWidget* listAnchor_ = nullptr;   // Only while open. Applying a result replaces the pagers.
-  std::function<void(int)> listChoose_;   // takes the row picked in it
+  Menu* menu_ = nullptr;                  // every menu over the view, the field list included
   std::vector<ScalarField> vectorFields_; // 3-component arrays, drawn as glyphs
   int activeVectorIdx_ = -1;
 

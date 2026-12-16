@@ -1,25 +1,24 @@
 #include "LucideIcon.h"
+#include "Menu.h"
 #include "OverlayStyle.h"
 #include "SelfUpdate.h"
 
 #include <QAction>
 #include <QDateTime>
 #include <QMainWindow>
-#include <QMenu>
 #include <QSettings>
 #include <QToolButton>
 #include <utility>
 
 namespace {
 
-class UpdateMenu : public QMenu {
+class UpdateMenu : public QObject {
 public:
   UpdateMenu(QMainWindow& window,
              UpdateButton button,
              const Package& package,
              const QString& failure)
-      : QMenu(&button.icon), button_(std::move(button)), update_(package) {
-    overlay::styleMenu(this);
+      : QObject(&button.icon), button_(std::move(button)), update_(package) {
     auto& icon = button_.icon;
     overlay::setupOverlay(&icon, "updateButton");
     icon.hide();
@@ -35,8 +34,6 @@ public:
                  overlay::css(overlay::solidBorder(overlay::kHover)),
                  overlay::css(overlay::kAccentBright),
                  overlay::css(overlay::solidBorder(overlay::kSelected))));
-    addAction(&download_);
-    addAction("Later", &icon, &QWidget::hide);
     connect(&icon, &QToolButton::clicked, this, [this]() {
       if (check_.isEnabled()) {
         openMenu();
@@ -95,8 +92,15 @@ public:
 
 private:
   void openMenu() {
-    const auto& icon = button_.icon;
-    popup(icon.mapToGlobal(QPoint(icon.width() - sizeHint().width(), icon.height() + 4)));
+    SearchItem download;
+    download.text = download_.text();
+    SearchItem later;
+    later.text = "Later";
+    Menu::of(&button_.icon)
+        ->open(globalRect(&button_.icon),
+               MenuSide::Over,
+               {{download, [this]() { download_.trigger(); }},
+                {later, [this]() { button_.icon.hide(); }}});
   }
 
   void busy(const QString& text) {
