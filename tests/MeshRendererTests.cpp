@@ -1096,7 +1096,7 @@ bool checkLabels(MeshRenderer& renderer) {
 }
 
 // A file keeps label names, order and labels its mesh lacks in a text array of its field
-// data.
+// data, and text arrays show as numbers named by their strings and are written back as text.
 bool checkStoredLabels(MeshRenderer& renderer) {
   const auto names = [](vtkDataSet* mesh, const std::string& field) {
     std::vector<std::string> entries;
@@ -1226,6 +1226,128 @@ bool checkStoredLabels(MeshRenderer& renderer) {
       std::cerr << "A painted field lost its labels on save or reopen\n";
       return false;
     }
+  }
+
+  // Two files with the same text field: a string takes one number in both.
+  const auto text = [](std::initializer_list<const char*> values) {
+    const auto file = categoricalCells("other", static_cast<int>(values.size()));
+    vtkNew<vtkStringArray> wall;
+    wall->SetName("wall");
+    for (const char* value : values) {
+      wall->InsertNextValue(value);
+    }
+    file->GetCellData()->AddArray(wall);
+    return file;
+  };
+  const auto first = text({"roof", "", "floor"});
+  const auto second = text({"septum", "roof"});
+  codeTextArrays({first, second});
+  vtkDataArray* a = first->GetCellData()->GetArray("wall");
+  vtkDataArray* b = second->GetCellData()->GetArray("wall");
+  if (!a || !b || a->GetTuple1(0) != b->GetTuple1(1) || !std::isnan(a->GetTuple1(1)) ||
+      a->GetTuple1(2) == a->GetTuple1(0) || b->GetTuple1(0) == a->GetTuple1(2) ||
+      names(first, "wall.labels") != std::vector<std::string>{"0=floor", "1=roof", "2=septum"} ||
+      names(second, "wall.labels") != names(first, "wall.labels") || !isTextField(a) ||
+      !isTextField(b)) {
+    std::cerr << "Text arrays did not turn into numbers named by their strings\n";
+    return false;
+  }
+  // A file opened later keeps the numbers already given and adds its own strings.
+  const auto third = text({"roof", "ridge"});
+  codeTextArrays({first, third});
+  if (third->GetCellData()->GetArray("wall")->GetTuple1(0) != a->GetTuple1(0) ||
+      third->GetCellData()->GetArray("wall")->GetTuple1(1) != 3.0) {
+    std::cerr << "A text array turned later did not keep the numbers given before\n";
+    return false;
+  }
+  // Renamed, painted with a label that has no name, and written back as text.
+  a->SetTuple1(2, 7.0);
+  ScalarAnalysis walls = analyzeScalar(
+      {first}, "wall", FieldAssociation::Cell, {{1.0, "posterior"}, {7.0, {}}, {0.0, "floor"}});
+  storeLabels(first, {"wall", FieldAssociation::Cell}, walls);
+  const vtkSmartPointer<vtkDataSet> file = withTextArrays(first);
+  auto* written = vtkStringArray::SafeDownCast(file->GetCellData()->GetAbstractArray("wall"));
+  if (file == first || !written || written->GetValue(0) != "posterior" ||
+      !written->GetValue(1).empty() || written->GetValue(2) != "7" ||
+      names(file, "wall.labels") != std::vector<std::string>{"1=posterior", "7", "0=floor"} ||
+      file->GetFieldData()->GetAbstractArray("vv_text_fields") ||
+      !first->GetCellData()->GetArray("wall") || withTextArrays(mesh) != mesh) {
+    std::cerr << "Numbers were not written back as the text they stand for\n";
+    return false;
+  }
+  codeTextArrays({file});
+  if (file->GetCellData()->GetArray("wall")->GetTuple1(2) != 7.0 ||
+      names(file, "wall.labels") != names(first, "wall.labels")) {
+    std::cerr << "A text field lost its codes or unused labels on reopening\n";
+    return false;
+  }
+  // Both associations can use the same name. A text field must not convert a numeric
+  // field to strings or replace its labels, including after a copy.
+  const auto mixed = text({"outside", "inside"});
+  vtkNew<vtkIntArray> wallPoints;
+  wallPoints->SetName("wall");
+  wallPoints->InsertNextValue(1);
+  wallPoints->InsertNextValue(2);
+  mixed->GetPointData()->AddArray(wallPoints);
+  codeTextArrays({mixed});
+  const auto pointLabels = analyzeScalar({mixed}, "wall", FieldAssociation::Point, {{1, "top"}});
+  storeLabels(mixed, {"wall", FieldAssociation::Point}, pointLabels);
+  vtkNew<vtkPolyData> copied;
+  copied->DeepCopy(mixed);
+  const auto saved = withTextArrays(copied);
+  auto* cells = vtkStringArray::SafeDownCast(saved->GetCellData()->GetAbstractArray("wall"));
+  if (!cells || cells->GetValue(0) != "outside" || cells->GetValue(1) != "inside" ||
+      !saved->GetPointData()->GetArray("wall") ||
+      names(saved, "wall.point.labels") != std::vector<std::string>{"1=top", "2"}) {
+    std::cerr << "A cell text field changed the point field of the same name\n";
+    return false;
+  }
+  // Generated text codes cannot share the legend of an unrelated numeric field.
+  const auto numeric = categoricalCells("wall", 2);
+  const auto words = text({"roof", "floor"});
+  codeTextArrays({numeric, words});
+  if (!vtkStringArray::SafeDownCast(words->GetCellData()->GetAbstractArray("wall")) ||
+      !names(words, "wall.labels").empty()) {
+    std::cerr << "Text codes gave numeric values unrelated names\n";
+    return false;
+  }
+
+  codeTextArrays({words});
+  codeTextArrays({words, numeric});
+  auto* restored = vtkStringArray::SafeDownCast(words->GetCellData()->GetAbstractArray("wall"));
+  renderer.setup({words, numeric}, {{"a", {0}}, {"b", {1}}}, {{0.0, 0.5, 1.0}});
+  const auto wall = renderer.findField({"wall", FieldAssociation::Cell});
+  if (!restored || restored->GetValue(0) != "roof" || !wall ||
+      !renderer.fields()[*wall].analysis.labels.front().name.empty()) {
+    std::cerr << "A new numeric field inherited the text labels of another file\n";
+    return false;
+  }
+
+  // Identifiers are no categories.
+  const auto ids = categoricalCells("other", 30);
+  vtkNew<vtkStringArray> id;
+  id->SetName("id");
+  for (int i = 0; i < 30; ++i) {
+    id->InsertNextValue("id" + std::to_string(i));
+  }
+  ids->GetCellData()->AddArray(id);
+  codeTextArrays({ids});
+  if (ids->GetCellData()->GetArray("id") || ids->GetFieldData()->GetAbstractArray("id.labels")) {
+    std::cerr << "A text array of many strings was turned into categories\n";
+    return false;
+  }
+  // An explicit dictionary distinguishes a large categorical field from identifiers.
+  vtkNew<vtkStringArray> dictionary;
+  dictionary->SetName("id.labels");
+  for (vtkIdType i = 0; i < id->GetNumberOfValues(); ++i) {
+    dictionary->InsertNextValue(std::to_string(i) + "=" + id->GetValue(i));
+  }
+  ids->GetFieldData()->AddArray(dictionary);
+  codeTextArrays({ids});
+  if (!isTextField(ids->GetCellData()->GetArray("id")) ||
+      names(withTextArrays(ids), "id.labels").size() != 30) {
+    std::cerr << "Explicit text labels were limited to 20 categories\n";
+    return false;
   }
   return true;
 }

@@ -108,6 +108,19 @@ std::vector<Label> storedLabels(vtkDataSet* mesh, const ScalarField& field);
 // Stores labels only when the field's values alone cannot reproduce them on reload.
 void storeLabels(vtkDataSet* mesh, const ScalarField& field, const ScalarAnalysis& analysis);
 
+// Maps text to numeric codes shared across meshes for each point or cell field.
+// Detects up to 20 distinct nonempty strings, or more with explicit labels. Empty strings are NaN.
+// A numeric field with the same name and association takes precedence across files.
+void codeTextArrays(const std::vector<vtkDataSet*>& meshes);
+
+// True when saving this array writes its label names as text.
+bool isTextField(vtkDataArray* array);
+
+// mesh as a file should hold it: the arrays codeTextArrays turned are text again, each
+// number as its label's name, or as itself without one. Restores the file's own dictionary
+// unless edited. Shares every other array. Returns mesh if no array was coded.
+vtkSmartPointer<vtkDataSet> withTextArrays(vtkDataSet* mesh);
+
 // A point inside a mesh cell as the weights of the cell's points there: where a probe
 // reads a field, in any frame of a time series whose topology stays the same.
 struct CellPoint {
