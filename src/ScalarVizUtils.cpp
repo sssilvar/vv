@@ -9,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <locale>
+#include <map>
 #include <set>
 #include <sstream>
 #include <vtkCellData.h>
@@ -372,7 +373,12 @@ ScalarAnalysis analyzeScalar(const std::vector<vtkDataSet*>& meshes,
   const size_t limit = std::max(labels.size(), painted ? 256 : kMaxCategories);
   collectUsage(result, meshes, scalarName, association, limit);
   const size_t count = result.usage.size();
-  if (count <= limit && (detectsCategories(count, result.hasNaN()) || painted || !labels.empty())) {
+  const bool emptyText =
+      count == 0 && std::any_of(meshes.begin(), meshes.end(), [&](vtkDataSet* mesh) {
+        return isTextField(arrayForAssociation(mesh, scalarName, association));
+      });
+  if (count <= limit &&
+      (detectsCategories(count, result.hasNaN()) || painted || !labels.empty() || emptyText)) {
     result.categorical = true;
     const bool ascending = std::is_sorted(labels.begin(), labels.end(), Label::byValue);
     std::set<double> listed;
@@ -425,6 +431,39 @@ bool dictionary(vtkAbstractArray* array) {
   return false;
 }
 
+// Field data carries the view's common codes. Keep the file's own dictionary on its
+// coded array, including an empty marker for a field that had no dictionary.
+vtkInformationObjectBaseKey* codedTextKey() {
+  static auto* const key = new vtkInformationObjectBaseKey("CODED_TEXT", "vv", "vtkStringArray");
+  return key;
+}
+
+void setFileDictionary(vtkDataArray* coded, vtkStringArray* dictionary) {
+  if (dictionary) {
+    coded->GetInformation()->Set(codedTextKey(), dictionary);
+  } else {
+    vtkNew<vtkStringArray> none;
+    coded->GetInformation()->Set(codedTextKey(), none);
+  }
+}
+
+std::string textValue(const Label& label) {
+  return label.name.empty() ? categoryText(label.value) : label.name;
+}
+
+// Without metadata, reopening text assigns consecutive IDs in alphabetical order.
+bool automaticTextLabels(const ScalarAnalysis& analysis) {
+  if (analysis.labels.size() > kMaxCategories)
+    return false;
+  for (size_t index = 0; index < analysis.labels.size(); ++index) {
+    const auto& label = analysis.labels[index];
+    if (label.value != static_cast<double>(index) || !analysis.usageOf(label.value).primary ||
+        label.name.empty() || (index && analysis.labels[index - 1].name >= label.name))
+      return false;
+  }
+  return true;
+}
+
 std::string labelsArrayName(vtkDataSet* mesh, const ScalarField& field) {
   const bool cell = field.association == FieldAssociation::Cell;
   auto* other = attributes(mesh, cell ? FieldAssociation::Point : FieldAssociation::Cell);
@@ -463,11 +502,12 @@ std::string labelsArrayName(vtkDataSet* mesh, const ScalarField& field) {
   return alternate;
 }
 
-void writeLabels(vtkDataSet* mesh, const ScalarField& field, const std::vector<Label>& labels) {
+vtkStringArray*
+writeLabels(vtkDataSet* mesh, const ScalarField& field, const std::vector<Label>& labels) {
   const auto key = labelsArrayName(mesh, field);
   if (labels.empty()) {
     mesh->GetFieldData()->RemoveArray(key.c_str());
-    return;
+    return nullptr;
   }
   vtkNew<vtkStringArray> stored;
   stored->SetName(key.c_str());
@@ -476,6 +516,7 @@ void writeLabels(vtkDataSet* mesh, const ScalarField& field, const std::vector<L
     stored->InsertNextValue(label.name.empty() ? value : value + "=" + label.name);
   }
   mesh->GetFieldData()->AddArray(stored);
+  return stored.GetPointer();
 }
 
 } // namespace
@@ -514,6 +555,12 @@ void storeLabels(vtkDataSet* mesh, const ScalarField& field, const ScalarAnalysi
     return;
   }
   const std::vector<Label>& labels = analysis.labels;
+  auto* array = arrayForAssociation(mesh, field.name, field.association);
+  if (isTextField(array)) {
+    auto* stored = writeLabels(mesh, field, labels);
+    setFileDictionary(array, automaticTextLabels(analysis) ? nullptr : stored);
+    return;
+  }
   // Only the first part is exported. A value used solely elsewhere needs a label here.
   const bool plain = detectsCategories(analysis.usage.size(), analysis.missing.primary > 0) &&
                      std::is_sorted(labels.begin(), labels.end(), Label::byValue) &&
@@ -525,6 +572,172 @@ void storeLabels(vtkDataSet* mesh, const ScalarField& field, const ScalarAnalysi
   } else {
     writeLabels(mesh, field, labels);
   }
+}
+
+bool isTextField(vtkDataArray* array) {
+  return array && array->HasInformation() && array->GetInformation()->Has(codedTextKey());
+}
+
+namespace {
+
+void restoreText(vtkDataSet* mesh,
+                 vtkDataSet* output,
+                 const ScalarField& field,
+                 vtkDataArray* coded) {
+  std::map<double, std::string> names;
+  for (const auto& label : storedLabels(mesh, field))
+    names.emplace(label.value, textValue(label));
+
+  vtkNew<vtkStringArray> text;
+  text->SetName(field.name.c_str());
+  text->SetNumberOfValues(coded->GetNumberOfTuples());
+  for (vtkIdType i = 0; i < coded->GetNumberOfTuples(); ++i) {
+    const double value = coded->GetTuple1(i);
+    if (!std::isnan(value)) {
+      const auto found = names.find(value);
+      text->SetValue(i, found == names.end() ? categoryText(value) : found->second);
+    }
+  }
+  auto* original = vtkStringArray::SafeDownCast(coded->GetInformation()->Get(codedTextKey()));
+  if (original && original->GetNumberOfValues())
+    output->GetFieldData()->AddArray(original);
+  else
+    output->GetFieldData()->RemoveArray(labelsArrayName(mesh, field).c_str());
+  attributes(output, field.association)->AddArray(text);
+}
+
+// Share one dictionary across files. An extension can introduce text alongside a
+// field already coded in the view, whose values must keep their meanings.
+void codeTextField(const ScalarField& field, const std::vector<vtkDataSet*>& meshes) {
+  const auto strings = [&field](vtkDataSet* mesh) {
+    return vtkStringArray::SafeDownCast(
+        attributes(mesh, field.association)->GetAbstractArray(field.name.c_str()));
+  };
+  if (std::none_of(meshes.begin(), meshes.end(), strings)) {
+    return;
+  }
+  std::vector<Label> labels;
+  std::map<std::string, double> codes;
+  std::set<double> used;
+  constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+  // Existing view IDs take priority. Add each file's explicit labels, including unused
+  // ones, assigning a fresh view ID if another text already claims the number.
+  const auto addLabels = [&](vtkDataSet* mesh) {
+    for (const auto& label : storedLabels(mesh, field)) {
+      auto [at, added] = codes.try_emplace(textValue(label), missing);
+      if (added && used.insert(label.value).second) {
+        at->second = label.value;
+        labels.push_back(label);
+      }
+    }
+  };
+  const auto existing = std::find_if_not(meshes.begin(), meshes.end(), strings);
+  if (existing != meshes.end())
+    addLabels(*existing);
+  for (auto* mesh : meshes) {
+    if (strings(mesh))
+      addLabels(mesh);
+  }
+  const size_t limit = std::max(kMaxCategories, codes.size());
+  for (vtkDataSet* mesh : meshes) {
+    auto* text = strings(mesh);
+    for (vtkIdType i = 0; text && i < text->GetNumberOfValues(); ++i) {
+      const auto& value = text->GetValue(i);
+      if (!value.empty()) {
+        codes.try_emplace(value, missing);
+        if (codes.size() > limit) {
+          return; // identifiers or free text
+        }
+      }
+    }
+  }
+  double next = 0.0;
+  for (auto& [text, code] : codes) {
+    if (std::isnan(code)) {
+      while (used.count(next)) {
+        ++next;
+      }
+      code = next++;
+      labels.push_back({code, text});
+    }
+  }
+  for (vtkDataSet* mesh : meshes) {
+    if (auto* text = strings(mesh)) {
+      vtkNew<vtkDoubleArray> coded;
+      coded->SetName(field.name.c_str());
+      setFileDictionary(coded,
+                        vtkStringArray::SafeDownCast(mesh->GetFieldData()->GetAbstractArray(
+                            labelsArrayName(mesh, field).c_str())));
+      coded->SetNumberOfTuples(text->GetNumberOfValues());
+      for (vtkIdType i = 0; i < text->GetNumberOfValues(); ++i) {
+        const auto& value = text->GetValue(i);
+        coded->SetValue(i, value.empty() ? missing : codes.at(value));
+      }
+      attributes(mesh, field.association)->AddArray(coded);
+    }
+    writeLabels(mesh, field, labels);
+  }
+}
+
+} // namespace
+
+void codeTextArrays(const std::vector<vtkDataSet*>& meshes) {
+  for (const auto association : {FieldAssociation::Point, FieldAssociation::Cell}) {
+    std::map<std::string, std::vector<vtkDataSet*>> fields;
+    for (vtkDataSet* mesh : meshes) {
+      if (!mesh) {
+        continue;
+      }
+      auto* data = attributes(mesh, association);
+      for (int i = 0; i < data->GetNumberOfArrays(); ++i) {
+        auto* array = data->GetAbstractArray(i);
+        if (array->GetName() && array->GetNumberOfComponents() == 1 &&
+            (vtkStringArray::SafeDownCast(array) || isTextField(data->GetArray(i)))) {
+          fields[array->GetName()].push_back(mesh);
+        }
+      }
+    }
+    for (const auto& [name, group] : fields) {
+      // A numeric scalar in another file already owns the values in this legend.
+      const ScalarField field{name, association};
+      const auto numeric = [&field](vtkDataSet* mesh) {
+        auto* array = arrayForAssociation(mesh, field.name, field.association);
+        return array && array->GetNumberOfComponents() == 1 && !isTextField(array);
+      };
+      if (std::none_of(meshes.begin(), meshes.end(), numeric)) {
+        codeTextField(field, group);
+        continue;
+      }
+      // A transform can introduce the conflict after text was already coded.
+      for (auto* mesh : group) {
+        auto* coded = arrayForAssociation(mesh, name, association);
+        if (isTextField(coded))
+          restoreText(mesh, mesh, field, coded);
+      }
+    }
+  }
+}
+
+vtkSmartPointer<vtkDataSet> withTextArrays(vtkDataSet* mesh) {
+  if (!mesh) {
+    return nullptr;
+  }
+  vtkSmartPointer<vtkDataSet> copy;
+  for (const auto association : {FieldAssociation::Point, FieldAssociation::Cell}) {
+    auto* data = attributes(mesh, association);
+    for (int index = 0; index < data->GetNumberOfArrays(); ++index) {
+      vtkDataArray* coded = data->GetArray(index);
+      if (!isTextField(coded)) {
+        continue;
+      }
+      if (!copy) {
+        copy.TakeReference(mesh->NewInstance());
+        copy->ShallowCopy(mesh);
+      }
+      restoreText(mesh, copy, {coded->GetName(), association}, coded);
+    }
+  }
+  return copy ? copy.GetPointer() : mesh;
 }
 
 CategoryColors fileCategoryColors(vtkLookupTable* table, const std::set<double>& values) {

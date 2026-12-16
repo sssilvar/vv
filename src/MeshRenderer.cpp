@@ -231,6 +231,8 @@ void MeshRenderer::setup(const std::vector<vtkSmartPointer<vtkDataSet>>& meshes,
     scene.field = std::move(field);
     // The labels the first file that names them keeps.
     for (const auto& mesh : meshes) {
+      if (!arrayForAssociation(mesh, scene.field.name, scene.field.association))
+        continue;
       scene.analysis.labels = storedLabels(mesh, scene.field);
       if (!scene.analysis.labels.empty()) {
         break;

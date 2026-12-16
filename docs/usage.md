@@ -149,7 +149,7 @@ Open one file and show a categorical field. Click a label in its legend to selec
 - Click anywhere on a label row in the active legend, including its color, to select it. The highlighted row shows the current selection. Open **+N** to choose a label that did not fit.
 - Keys **1** through **9** select the matching values, even after you reorder the list. The legend marks other labels with any remaining keys in list order. Select 0 by clicking its row.
 - Hold **A** or **J** and drag to paint. Release the key to return to the previous tool. Choose **Paint** explicitly for repeated left drags.
-- Hold **E** or **K**, choose **Erase**, or right-drag with **Paint** selected to erase. Erasing writes 0 on integer fields and NaN on floating-point fields. A held paint key takes priority over right-drag. Each stroke keeps the value it started with until you release the mouse.
+- Hold **E** or **K**, choose **Erase**, or right-drag with **Paint** selected to erase. Erasing writes 0 on integer fields, NaN on floating-point fields and an empty string on text fields. A held paint key takes priority over right-drag. Each stroke keeps the value it started with until you release the mouse.
 - The preview follows neighboring cells along the surface. A point field takes the points of those cells. Adjust the number of rings with the slider or **+** and **−**. Start a drag off the mesh or hold Shift, Alt or Ctrl to move the camera. Probe pauses while painting or erasing.
 
 **Compare** or **F** opens the field list with the annotated field pinned. **T** cycles through up to three comparisons and back to the annotated field alone. Paint from any tile. The other tiles show the brush preview and white outlines where the painted regions meet.
@@ -171,7 +171,7 @@ Open one file and show a categorical field. Click a label in its legend to selec
 
 vv stores names, order and unused labels as strings in field data. For example, `regions.labels` can contain `2=LAA` and `3`. Point and cell arrays sharing a name can use `regions.point.labels` and `regions.cell.labels`. If another field or other metadata occupies a scoped name, vv appends a number such as `regions.cell.labels.1`. Without a list, vv orders numeric values from lowest to highest.
 
-Explicit label lists can have more than 20 entries.
+Point and cell text arrays with up to 20 distinct nonempty strings open as labels. An empty string means no value. Saving writes text again. Files shown together share view codes, but each file retains its own label IDs and order on export. If another file has a numeric field with the same name and association, vv shows only the numeric field and leaves the text intact. Explicit label lists can have more than 20 entries.
 
 For a multipart file, annotation and export apply to the first part only. Annotation is unavailable with multiple files or playback. Integer fields with values outside the range from −(2⁵³ − 1) to 2⁵³ − 1 are read-only because undo cannot reliably distinguish adjacent IDs there.
 

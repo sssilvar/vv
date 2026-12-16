@@ -71,6 +71,7 @@
 #include <vtkPolyData.h>
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
+#include <vtkStringArray.h>
 #include <vtkXMLPolyDataReader.h>
 
 #if __has_include(<vtkHDFWriter.h>)
@@ -974,6 +975,187 @@ private slots:
       QCOMPARE(labels.size(), size_t(2));
       original = lines->GetMTime();
     }
+  }
+
+  void emptyTextRemainsEditable() {
+    auto load = testMeshes(1, 1);
+    auto* mesh = load.meshes.meshes.front().GetPointer();
+    vtkNew<vtkStringArray> wall;
+    wall->SetName("wall");
+    wall->InsertNextValue("");
+    wall->InsertNextValue("");
+    mesh->GetCellData()->AddArray(wall);
+    vtkNew<vtkFloatArray> missing;
+    missing->SetName("missing");
+    missing->SetNumberOfTuples(2);
+    missing->FillComponent(0, std::numeric_limits<double>::quiet_NaN());
+    mesh->GetCellData()->AddArray(missing);
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    const size_t field = fieldNamed(*view, "wall");
+    QVERIFY(field < view->renderer_.fields().size() && view->labelsEditable(field));
+    const auto& numeric = view->renderer_.fields()[fieldNamed(*view, "missing")];
+    QVERIFY(!numeric.analysis.categorical && numeric.globalRange[0] < numeric.globalRange[1]);
+    const auto& scene = view->renderer_.fields()[field];
+    QVERIFY(scene.analysis.labels.empty() && scene.analysis.missing.primary == 2);
+    QCOMPARE(scene.globalRange[0], 0.0);
+    QCOMPARE(scene.globalRange[1], 1.0);
+    showOnly(*view, "wall");
+    auto* legend = singleLegend(*view, "wall");
+    QVERIFY(legend && legend->editable());
+    clickLabel(legend, -1);
+    QTest::keyClicks(legend->labelEditor_, "4 roof");
+    QTest::keyClick(legend->labelEditor_, Qt::Key_Return);
+    QCOMPARE(scene.analysis.labels.size(), size_t(1));
+    view->removeLabel(field, 4);
+    QVERIFY(view->labelsEditable(field) && scene.analysis.labels.empty());
+    view->undoLabels();
+    view->toggleBrush();
+    QVERIFY(view->annotating() && view->selection_->field == field);
+    view->strokeValue_ = 4;
+    view->paintCells({0, 1});
+    view->endStroke();
+    QCOMPARE(scene.analysis.missing.primary, vtkIdType(0));
+    view->undoLabels();
+    QCOMPARE(scene.analysis.missing.primary, vtkIdType(2));
+    QVERIFY(scene.globalRange[0] < scene.globalRange[1]);
+    auto file = withTextArrays(mesh);
+    auto* text = vtkStringArray::SafeDownCast(file->GetCellData()->GetAbstractArray("wall"));
+    QVERIFY(text && text->GetValue(0).empty() && text->GetValue(1).empty());
+  }
+
+  void textDictionariesStayWithTheirFiles() {
+    auto load = testMeshes(2, 1);
+    const ScalarField field{"wall", FieldAssociation::Cell};
+    for (size_t index = 0; index < 2; ++index) {
+      auto* mesh = load.meshes.meshes[index].GetPointer();
+      vtkNew<vtkStringArray> wall;
+      wall->SetName("wall");
+      wall->InsertNextValue("roof");
+      wall->InsertNextValue("roof");
+      mesh->GetCellData()->AddArray(wall);
+      vtkNew<vtkStringArray> labels;
+      labels->SetName("wall.labels");
+      labels->InsertNextValue(index ? "7=atrium" : "7=roof");
+      labels->InsertNextValue(index ? "1=roof" : "8=outside");
+      mesh->GetFieldData()->AddArray(labels);
+    }
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto code = view->activeMesh()->GetCellData()->GetArray("wall")->GetTuple1(0);
+    view->setActivePane(1);
+    for (const auto& format : {QStringLiteral("vtk"), QStringLiteral("vtp")}) {
+      const auto path = directory.filePath("second." + format);
+      QCOMPARE(view->activeMesh()->GetCellData()->GetArray("wall")->GetTuple1(0), code);
+      QVERIFY(writeMesh(view->extensionInput(), format, path));
+      auto saved = loadMeshes({path.toStdString()});
+      QVERIFY(saved.ok);
+      auto* mesh = saved.meshes.meshes.front().GetPointer();
+      const auto labels = storedLabels(mesh, field);
+      QVERIFY((labels == std::vector<Label>{{7, "atrium"}, {1, "roof"}}));
+      auto* wall = vtkStringArray::SafeDownCast(mesh->GetCellData()->GetAbstractArray("wall"));
+      QVERIFY(wall && wall->GetValue(0) == "roof" && wall->GetValue(1) == "roof");
+      // A transform returns a new dictionary alongside already coded arrays.
+      if (format == "vtk")
+        view->applyResult(mesh, field, "copy");
+    }
+    view->setActivePane(0);
+    const auto first = storedLabels(withTextArrays(view->activeMesh()), field);
+    QVERIFY((first == std::vector<Label>{{7, "roof"}, {8, "outside"}}));
+  }
+
+  // A text array is a field of labels named by its strings, and a file gets text back.
+  void textArraysShowAsLabels_data() {
+    QTest::addColumn<QString>("format");
+    QTest::newRow("legacy") << QStringLiteral("vtk");
+    QTest::newRow("xml") << QStringLiteral("vtp");
+  }
+
+  void textArraysShowAsLabels() {
+    QFETCH(QString, format);
+    vtkNew<CountingWindow> window;
+    auto load = testMeshes(1);
+    auto& mesh = load.meshes.meshes.front();
+    vtkNew<vtkStringArray> wall;
+    wall->SetName("wall");
+    for (vtkIdType i = 0; i < mesh->GetNumberOfPoints(); ++i) {
+      wall->InsertNextValue(i % 3 == 0 ? "roof" : i % 3 == 1 ? "floor" : "");
+    }
+    mesh->GetPointData()->AddArray(wall);
+    vtkNew<vtkStringArray> cells;
+    cells->SetName("wall");
+    vtkNew<vtkIntArray> dotted;
+    dotted->SetName("wall.cell");
+    for (vtkIdType i = 0; i < mesh->GetNumberOfCells(); ++i) {
+      cells->InsertNextValue(i % 2 ? "roof" : "floor");
+      dotted->InsertNextValue(static_cast<int>(i % 2));
+    }
+    mesh->GetCellData()->AddArray(cells);
+    mesh->GetCellData()->AddArray(dotted);
+    auto view = viewer(window, std::move(load), ViewerOptions{});
+    // The dotted name must not claim the cell text's scoped dictionary.
+    view->typeLabel(fieldNamed(*view, "wall.cell"), 0, "0 west");
+    const size_t field = fieldNamed(*view, "wall");
+    QVERIFY(field < view->renderer_.fields().size());
+    const ScalarAnalysis& analysis = view->renderer_.fields()[field].analysis;
+    QVERIFY(analysis.categorical && analysis.hasNaN());
+    QCOMPARE(analysis.labels.size(), size_t(2));
+    QVERIFY(analysis.labels[0].name == "floor" && analysis.labels[1].name == "roof");
+    showOnly(*view, "wall");
+    auto* legend = singleLegend(*view, "wall");
+    QVERIFY(legend && legend->catEntries_.size() >= 2);
+    QCOMPARE(legend->catEntries_[1].text(), QStringLiteral("1 roof"));
+
+    QCOMPARE(view->checkLabel(field, 1, "1 floor").kind, LabelCheck::Invalid);
+    view->typeLabel(field, 1, QStringLiteral("1 ceiling"));
+    view->toggleBrush();
+    const QPoint pos = widgetPointAt(*view, 0.33, 0.27).toPoint();
+    const auto nonempty = countValue(view->labelArray(field), 0.0);
+    auto* paintTool = barButton(view->brushBar_, "Paint");
+    QVERIFY(paintTool);
+    QTest::mouseClick(paintTool, Qt::LeftButton);
+    QTest::mouseClick(view->vtkWidget_, Qt::RightButton, Qt::NoModifier, pos);
+    QVERIFY(countValue(view->labelArray(field), 0.0) < nonempty);
+    view->undoLabels();
+    QCOMPARE(countValue(view->labelArray(field), 0.0), nonempty);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath("walls." + format);
+    QVERIFY(writeMesh(view->activeMesh(), format, path));
+    // The view keeps its numbers.
+    QVERIFY(view->activeMesh()->GetPointData()->GetArray("wall"));
+    const auto saved = loadMeshes({path.toStdString()});
+    QVERIFY(saved.ok);
+    vtkDataSet* file = saved.meshes.meshes.front();
+    auto* text = vtkStringArray::SafeDownCast(file->GetPointData()->GetAbstractArray("wall"));
+    QVERIFY(text);
+    QCOMPARE(text->GetNumberOfValues(), file->GetNumberOfPoints());
+    QCOMPARE(text->GetValue(0), std::string("ceiling"));
+    QCOMPARE(text->GetValue(1), std::string("floor"));
+    QCOMPARE(text->GetValue(2), std::string());
+    auto* walls = vtkStringArray::SafeDownCast(file->GetCellData()->GetAbstractArray("wall"));
+    QVERIFY(walls && walls->GetValue(0) == "floor" && walls->GetValue(1) == "roof");
+    const auto ids = storedLabels(file, {"wall.cell", FieldAssociation::Cell});
+    QVERIFY((ids == std::vector<Label>{{0, "west"}, {1, {}}}));
+    QVERIFY(!file->GetFieldData()->GetAbstractArray("vv_text_fields"));
+    // The rename changed the alphabetic order. Reopening must keep the original codes.
+    codeTextArrays({file});
+    const auto labels = storedLabels(file, {"wall", FieldAssociation::Point});
+    QCOMPARE(labels.size(), size_t(2));
+    QCOMPARE(labels.front().name, std::string("floor"));
+    QCOMPARE(labels.back().name, std::string("ceiling"));
+    QCOMPARE(file->GetPointData()->GetArray("wall")->GetTuple1(0), 1.0);
+
+    // A bare 0 saves as the string "0", but reopening it must not create a name "0".
+    view->typeLabel(field, 0, "0");
+    QVERIFY(writeMesh(view->activeMesh(), format, path));
+    auto renamed = loadMeshes({path.toStdString()});
+    QVERIFY(renamed.ok);
+    auto* reopened = renamed.meshes.meshes.front().GetPointer();
+    codeTextArrays({reopened});
+    QVERIFY(storedLabels(reopened, {"wall", FieldAssociation::Point}) == analysis.labels);
   }
 
   void labelsParseAndRecode() {

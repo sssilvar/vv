@@ -587,7 +587,10 @@ constexpr size_t kMaxUndo = 50;
 
 // The bytes of mesh in the format suffix names: legacy vtk, vtp or vtu. std::nullopt
 // when the writer reports an error, which it can do while Write() returns 1.
-std::optional<std::string> serializeMesh(vtkDataSet* mesh, const QString& suffix) {
+std::optional<std::string> serializeMesh(vtkDataSet* shown, const QString& suffix) {
+  // Text arrays show as numbers; a file gets them back as text.
+  const vtkSmartPointer<vtkDataSet> file = withTextArrays(shown);
+  vtkDataSet* mesh = file;
   const auto written = [](vtkAlgorithm* writer, int status) {
     return status != 0 && writer->GetErrorCode() == vtkErrorCode::NoError;
   };
@@ -659,6 +662,7 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
       temporal_(load_.temporal) {
   setupWindowTitle();
   resize(1300, 980);
+  codeTextArrays(rawMeshPointers(load_.meshes.meshes));
 
   const auto& meshes = load_.meshes.meshes;
   partColors_.reserve(meshes.size());
@@ -1292,8 +1296,17 @@ ViewerWindow::checkLabel(size_t field, int entry, const QString& text, Label* pa
                                          : QString::fromStdString(clash->name),
                      labelName(*own))};
   }
-  const auto count =
-      own && typed->value != own->value ? scene.analysis.usageOf(own->value).primary : vtkIdType{0};
+  const auto use = own && typed->value != own->value ? scene.analysis.usageOf(own->value)
+                                                     : ScalarAnalysis::Usage{};
+  if (isTextField(array)) {
+    const auto name = labelName(*typed);
+    // Renumbering the first part can leave the old label in use in another part.
+    if (std::any_of(labels.begin(), labels.end(), [&](const Label& label) {
+          return (&label != own || use.elsewhere) && labelName(label) == name;
+        }))
+      return {LabelCheck::Invalid, QStringLiteral("Another label already saves as this text.")};
+  }
+  const auto count = use.primary;
   if (count > 0) {
     const bool cells = scene.field.association == FieldAssociation::Cell;
     return {LabelCheck::Fine,
@@ -1941,6 +1954,7 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
   resultMesh_ = index;
   auto& files = load_.meshes;
   files.meshes[index] = mesh;
+  codeTextArrays(rawMeshPointers(files.meshes));
   files.names[index] = (name + ".vtk").toStdString();
   files.groups[activePane_].name = files.names[index];
   files.partNames[index] = files.names[index];
