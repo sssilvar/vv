@@ -150,6 +150,11 @@ SliceView::SliceView(VolumeScene& scene, SliceOrientation orientation, QWidget* 
         scene.dimensions()[static_cast<size_t>(axis)] - 1.0};
   }
 
+  // Edge-on, a single plane has no area between voxel centres. Show the full voxel instead.
+  if (sides_[0].voxels == 0.0 || sides_[1].voxels == 0.0) {
+    grayMapper_->BorderOn();
+    labelMapper_->BorderOn();
+  }
   vtkNew<vtkImageStack> stack;
   if (vtkImageData* intensity = scene.intensity()) {
     grayMapper_->SetInputData(intensity);
@@ -299,6 +304,12 @@ void SliceView::fitCamera() {
                                        bounds[(corner & 4) ? 5 : 4] - centre[2]};
     halfWidth = std::max(halfWidth, std::abs(vtkMath::Dot(offset.data(), right_.data())));
     halfHeight = std::max(halfHeight, std::abs(vtkMath::Dot(offset.data(), up_.data())));
+  }
+  if (labelMapper_->GetBorder()) {
+    for (const Side& side : sides_) {
+      halfWidth += 0.5 * std::abs(side.step[0]);
+      halfHeight += 0.5 * std::abs(side.step[1]);
+    }
   }
   const double aspect = height() > 0 ? static_cast<double>(std::max(1, width())) / height() : 1.0;
   const double diagonal = std::sqrt(vtkMath::Distance2BetweenPoints(

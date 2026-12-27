@@ -529,6 +529,20 @@ private slots:
     QCOMPARE(scene.worldToVoxel({2.4, -3.0, 9.0}), (std::array<int, 3>{2, 0, 5}));
   }
 
+  // An edge-on view of a single plane still shows one voxel of thickness.
+  void singlePlaneHasThickness() {
+    const LoadedVolume mask = volume(VolumeKind::Labels, VTK_UNSIGNED_CHAR, {20, 20, 1}, {1.0});
+    mask.volume.image->GetPointData()->GetScalars()->Fill(1.0);
+    VolumeScene scene({mask}, {{1.0, 0.0, 0.0}});
+    for (const auto orientation : {SliceOrientation::Coronal, SliceOrientation::Sagittal}) {
+      SliceView view(scene, orientation, nullptr);
+      auto* renderer = view.renderWindow()->GetRenderers()->GetFirstRenderer();
+      const double* bounds = renderer->ComputeVisiblePropBounds();
+      QCOMPARE(bounds[4], -0.5);
+      QCOMPARE(bounds[5], 0.5);
+    }
+  }
+
   // Where label maps overlap, hiding the top part uncovers the one beneath, outlined as if
   // it were alone. The second map lies on another grid.
   void hiddenPartUncoversOverlap() {

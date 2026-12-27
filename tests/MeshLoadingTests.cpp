@@ -109,6 +109,34 @@ bool loadsNiftiLabelSurfaces(const std::string& path) {
          result.volumes[0].firstPart == 0;
 }
 
+// A label that fills the grid, or a grid one voxel thick, still gets a closed surface. A map
+// without labels is rejected.
+bool loadsNiftiLabelFillingGrid(const std::string& path) {
+  vtkNew<vtkNIFTIImageWriter> writer;
+  writer->SetFileName(path.c_str());
+  const auto load = [&](int depth, double value) {
+    vtkNew<vtkImageData> image;
+    image->SetDimensions(6, 6, depth);
+    image->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
+    image->GetPointData()->GetScalars()->Fill(value);
+    writer->SetInputData(image);
+    writer->Write();
+    return loadMeshes({path});
+  };
+  for (const int depth : {6, 1}) {
+    const MeshLoadResult result = load(depth, 2.0);
+    if (!result.ok || result.meshes.partNames != std::vector<std::string>{"Label 2"} ||
+        result.volumes[0].volume.labels != std::vector<double>{2.0}) {
+      return false;
+    }
+    const double* bounds = result.meshes.meshes[0]->GetBounds();
+    if (bounds[0] != -0.5 || bounds[1] != 5.5 || bounds[4] != -0.5 || bounds[5] != depth - 0.5) {
+      return false;
+    }
+  }
+  return load(6, 0.0).exitCode == 3;
+}
+
 // Other volumes load as a voxel grid alone, with no mesh or group.
 bool loadsNiftiIntensityVolume(const std::string& path) {
   if (!writeNifti(path, VTK_FLOAT, 1.0)) {
@@ -310,7 +338,8 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   const std::string niftiPath = path + ".nii.gz";
-  const bool niftiLabels = loadsNiftiLabelSurfaces(niftiPath);
+  const bool niftiLabels =
+      loadsNiftiLabelSurfaces(niftiPath) && loadsNiftiLabelFillingGrid(niftiPath);
   const bool niftiVolume = loadsNiftiIntensityVolume(niftiPath);
   const bool degenerateSform = ignoresDegenerateNiftiSform(niftiPath);
   const bool overlaid = overlaysFilesInOneGroup(niftiPath, path);
