@@ -179,7 +179,7 @@ For a multipart file, annotation and export apply to the first part only. Annota
 
 Opening a NIfTI file adds axial, coronal and sagittal slice views beside the 3-D view, which then shows every file together, as with `--overlay`, plus the three grayscale planes.
 
-The first intensity volume is shown in grayscale; further intensity volumes are ignored. Label maps are drawn over it in their surfaces' colors, resampled onto its voxel grid when theirs differs. Without an intensity volume, the first label map's grid is used on black. Views follow the radiological convention for RAS world coordinates, with patient left on screen right, so a file whose header mislabels its orientation shows flipped.
+The first intensity volume is shown in grayscale; further intensity volumes are ignored. Label maps are drawn over it in their surfaces' colors, resampled onto its voxel grid when theirs differs. Without an intensity volume, the first label map's grid is used on black. Parts open in saturated colors there, so they stand out from the gray volume. Views follow the radiological convention for RAS world coordinates, with patient left on screen right, so a file whose header mislabels its orientation shows flipped.
 
 | Input in a slice view              | Action                                                  |
 | ---------------------------------- | ------------------------------------------------------- |

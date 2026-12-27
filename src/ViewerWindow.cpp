@@ -671,7 +671,9 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
         i < load_.meshes.partColors.size()) {
       partColors_.push_back(load_.meshes.partColors[i]);
     } else {
-      partColors_.push_back(generateDistinctColor(static_cast<int>(i)));
+      // The first color is gray, which would hide a label's outline on a gray volume.
+      partColors_.push_back(
+          generateDistinctColor(static_cast<int>(i + (load_.volumes.empty() ? 0 : 1))));
     }
   }
 
