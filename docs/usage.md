@@ -193,13 +193,22 @@ label,name,red,green,blue
 
 To add a label map to an open window, choose **Add segmentation…** in Layers. vv finds its CSV file the same way and shows every open file in one view. Without slice views open, it also looks for the volume. Save unsaved labels or extension results first. Adding a label map shows every part again and returns fields to their default colors and ranges. The crosshair and gray window stay. If vv can no longer read the current frame of a time series, it says so and changes nothing.
 
-| Input in a slice view              | Action                                                  |
-| ---------------------------------- | ------------------------------------------------------- |
-| Left click or drag                 | Move the crosshair; the other views follow.             |
-| Wheel, Up / Down                   | Previous or next slice; Page Up / Page Down step by 10. |
-| Ctrl+wheel; Command+wheel on macOS | Zoom.                                                   |
-| Middle drag                        | Pan.                                                    |
-| Right drag                         | Window (horizontal) and level (vertical).               |
+| Input in a slice view                       | Action                                                              |
+| ------------------------------------------- | ------------------------------------------------------------------- |
+| Click                                       | Move the crosshair; the other views follow.                         |
+| Drag                                        | Move the image when zoomed in, otherwise the crosshair.             |
+| Shift+drag                                  | Move the crosshair at any zoom.                                     |
+| Mouse wheel, slider, Up / Down              | Change slice; Page Up / Page Down step by 10.                       |
+| Two-finger scroll on a trackpad             | Move the image when zoomed in, otherwise change slice.              |
+| Shift+two-finger scroll                     | Change slice at any zoom.                                           |
+| Pinch, Ctrl+scroll; Command+scroll on macOS | Zoom at the pointer. **+** and **-** zoom at the center.            |
+| Two-finger double-tap on macOS              | Zoom in at the pointer, or fit the slice again.                     |
+| Zoom readout, **0**                         | Fit the slice to the view.                                          |
+| Double-click or the corner button           | Enlarge the view; repeat or press **Esc** to show every view again. |
+| Middle drag                                 | Move the image when zoomed in.                                      |
+| Right drag                                  | Window (horizontal) and level (vertical).                           |
+
+A zoomed view follows the crosshair when another view moves it out of sight. Changing slice leaves the zoomed area in place. Pinch also zooms the 3-D view. Trackpad scrolling moves the image where the system reports it separately from a mouse wheel, as macOS and Wayland do; elsewhere it changes slice.
 
 **M** switches labels between outlines and translucent filled masks. Hiding a label in Layers also hides it in the slice views, and **R** resets their zoom and pan with the 3-D camera.
 

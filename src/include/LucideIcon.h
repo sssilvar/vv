@@ -37,7 +37,9 @@ enum class Lucide {
   ChevronFirst,
   ChevronLast,
   Repeat,
-  LayoutPanelLeft
+  LayoutPanelLeft,
+  Maximize2,
+  Minimize2
 };
 
 // The icon's centerline in Lucide's 24x24 box.

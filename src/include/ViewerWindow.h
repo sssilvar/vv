@@ -104,6 +104,8 @@ private:
   void colorParts();        // those that have no color yet
   void buildSliceViews();   // the column beside the 3-D view
   void refreshSliceViews(); // and the 3-D view's planes
+  // One slice view over the others and most of the 3-D view, or all of them again for null.
+  void enlargeSliceView(SliceView* view);
   void chooseSegmentation();
   void addSegmentation(const QString& path); // over every file in one pane
   // Around a change to the loaded files: the first drops what refers to them, the second
@@ -242,6 +244,7 @@ private:
   void showTrace();    // on the playback bar, with its label
   QString meshSource(size_t mesh) const; // file or part name for the card, if several
 
+  void syncMinimumSize(); // of the 3-D view, for the playback bar and an open panel
   void layoutOverlays();
   void layoutPanes(); // each pane's label and pager, each tile's legend
   void stackOverlays();
@@ -300,6 +303,7 @@ private:
   // Volumes: the slice views beside the 3-D view.
   std::unique_ptr<VolumeScene> volumeScene_;
   std::vector<SliceView*> sliceViews_;
+  SliceView* enlarged_ = nullptr;
   QAction* fillAction_ = nullptr; // filled labels rather than outlines
 
   // Temporal (playable) support: when a time-series file is loaded, the color

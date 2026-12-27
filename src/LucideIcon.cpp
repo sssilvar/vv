@@ -174,6 +174,18 @@ QPainterPath lucidePath(Lucide icon) {
     path.addRoundedRect(14, 3, 7, 7, 1, 1);
     path.addRoundedRect(14, 14, 7, 7, 1, 1);
     break;
+  case Lucide::Maximize2:
+    add({15, 3}, {{21, 3}, {21, 9}});
+    add({21, 3}, {{14, 10}});
+    add({3, 21}, {{10, 14}});
+    add({9, 21}, {{3, 21}, {3, 15}});
+    break;
+  case Lucide::Minimize2:
+    add({14, 10}, {{21, 3}});
+    add({20, 10}, {{14, 10}, {14, 4}});
+    add({3, 21}, {{10, 14}});
+    add({4, 14}, {{10, 14}, {10, 20}});
+    break;
   case Lucide::Globe:
     path.addEllipse(QPointF(12, 12), 10, 10);
     add({12, 2}, {{12, 22, -14.5}, {12, 2, -14.5}});

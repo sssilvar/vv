@@ -15,6 +15,7 @@
 #include "RegionBorders.h"
 #include "ScalarPager.h"
 #include "SliceView.h"
+#include "StylePanel.h"
 #include "TemporalSource.h"
 #include "TestMeshes.h"
 #include "ToolRail.h"
@@ -34,15 +35,24 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
+#include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSettings>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QVariant>
+#include <QWheelEvent>
 #include <QtTest>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QPointingDevice>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -172,6 +182,35 @@ private:
   vtkSmartPointer<vtkPolyData> source_;
   std::vector<std::string> active_;
 };
+
+// QTest::mouseMove on a widget only moves the cursor on Qt 5.
+void sendDrag(QWidget& widget,
+              Qt::MouseButton button,
+              const QPoint& from,
+              const QPoint& to,
+              Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+  QTest::mousePress(&widget, button, modifiers, from);
+  QMouseEvent move(QEvent::MouseMove, to, widget.mapToGlobal(to), Qt::NoButton, button, modifiers);
+  QApplication::sendEvent(&widget, &move);
+  QTest::mouseRelease(&widget, button, modifiers, to);
+}
+
+// A trackpad gesture as Qt delivers it: the local position is relative to the window.
+void sendGesture(QWidget& widget, Qt::NativeGestureType type, double value, const QPoint& at) {
+  const QPointF pos = widget.mapTo(widget.window(), at);
+  const QPointF global = widget.mapToGlobal(at);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+  QNativeGestureEvent gesture(
+      type, QPointingDevice::primaryPointingDevice(), 2, pos, pos, global, value, {});
+#else
+  QNativeGestureEvent gesture(type, nullptr, pos, pos, global, value, 0, 0);
+#endif
+  QApplication::sendEvent(&widget, &gesture);
+}
+
+void sendGesture(QWidget& widget, Qt::NativeGestureType type, double value) {
+  sendGesture(widget, type, value, widget.rect().center());
+}
 
 class ViewerTests : public QObject {
   Q_OBJECT
@@ -620,6 +659,305 @@ private slots:
     const auto& rgb = view->partColors_.front();
     QVERIFY(*std::max_element(rgb.begin(), rgb.end()) - *std::min_element(rgb.begin(), rgb.end()) >
             0.5);
+  }
+
+  // Zoomed in, a drag moves the image, a click the crosshair, and Shift+drag the crosshair.
+  void zoomedSliceViewMoves() {
+    VolumeScene scene({volume(VolumeKind::Intensity, VTK_FLOAT, {101, 101, 5}, {})}, {});
+    SliceView view(scene, SliceOrientation::Axial, nullptr);
+    view.resize(400, 400);
+    view.renderWindow()->SetSize(400, 400);
+    vtkRenderer* renderer = view.renderWindow()->GetRenderers()->GetFirstRenderer();
+    const auto show = [&view](int width, int height) {
+      const QSize old = view.size();
+      view.resize(width, height);
+      QResizeEvent resized(view.size(), old);
+      QApplication::sendEvent(&view, &resized);
+    };
+    show(400, 400);
+    // Where a voxel of the shown slice is in the view.
+    const auto at = [&](double x, double y) {
+      renderer->SetWorldPoint(x, y, scene.cursor()[2], 1.0);
+      renderer->WorldToDisplay();
+      return QPoint(static_cast<int>(std::lround(renderer->GetDisplayPoint()[0])),
+                    400 - static_cast<int>(std::lround(renderer->GetDisplayPoint()[1])));
+    };
+    const auto scroll = [&view](const QPoint& pos, int delta, Qt::KeyboardModifiers modifiers) {
+      QWheelEvent wheel(pos,
+                        view.mapToGlobal(pos),
+                        {},
+                        {0, delta},
+                        Qt::NoButton,
+                        modifiers,
+                        Qt::NoScrollPhase,
+                        false);
+      QApplication::sendEvent(&view, &wheel);
+    };
+    const auto near = [](const QPoint& a, const QPoint& b) {
+      return (a - b).manhattanLength() <= 3;
+    };
+    connect(&view, &SliceView::sceneChanged, &view, &SliceView::refresh);
+
+    const QPoint pointer = at(30, 60);
+    for (int turn = 0; turn < 10; ++turn) {
+      scroll(pointer, 120, Qt::ControlModifier);
+    }
+    QVERIFY((at(30, 60) - at(31, 60)).x() > 15); // patient left is on screen right
+    QVERIFY(near(at(30, 60), pointer));
+
+    const auto cursor = scene.cursor();
+    const QPoint moved = pointer + QPoint(60, 40);
+    sendDrag(view, Qt::LeftButton, pointer, moved);
+    QVERIFY(near(at(30, 60), moved));
+    QCOMPARE(scene.cursor(), cursor);
+
+    // Changing slice, by wheel or slider, leaves the view off the crosshair.
+    scroll(moved, 120, Qt::NoModifier);
+    view.findChild<QSlider*>()->setValue(1);
+    QCOMPARE(scene.cursor(), (std::array<int, 3>{cursor[0], cursor[1], 1}));
+    QVERIFY(near(at(30, 60), moved));
+
+    QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, at(31, 61));
+    QCOMPARE(scene.cursor(), (std::array<int, 3>{31, 61, 1}));
+    const QPoint target = at(28, 58);
+    sendDrag(view, Qt::LeftButton, at(31, 61), target, Qt::ShiftModifier);
+    QCOMPARE(scene.cursor(), (std::array<int, 3>{28, 58, 1}));
+
+    // Moved out of sight elsewhere, the crosshair comes back into view.
+    QVERIFY(!view.rect().contains(at(90, 10)));
+    scene.setCursor({90, 10, 1});
+    view.refresh();
+    QVERIFY(view.rect().contains(at(90, 10)));
+
+    // However far a drag goes, the image stays under the view.
+    for (int drag = 0; drag < 9; ++drag) {
+      sendDrag(view, Qt::MiddleButton, {10, 10}, {390, 390});
+    }
+    QVERIFY(at(100, 100).x() <= 12 && at(100, 100).y() <= 12);
+
+    QTest::keyClick(&view, Qt::Key_0);
+    QVERIFY(view.rect().contains(at(0, 0)) && view.rect().contains(at(100, 100)));
+  }
+
+  // The bounding box of a tilted slice has corners without image, where a view could get lost.
+  void tiltedSliceStaysInView() {
+    const LoadedVolume tilted = volume(VolumeKind::Intensity, VTK_FLOAT, {101, 61, 5}, {});
+    const double angle = 30.0 * std::acos(-1.0) / 180.0;
+    tilted.volume.toWorld->SetElement(0, 0, std::cos(angle));
+    tilted.volume.toWorld->SetElement(0, 1, -std::sin(angle));
+    tilted.volume.toWorld->SetElement(1, 0, std::sin(angle));
+    tilted.volume.toWorld->SetElement(1, 1, std::cos(angle));
+    VolumeScene scene({tilted}, {});
+    SliceView view(scene, SliceOrientation::Axial, nullptr);
+    view.resize(400, 400);
+    view.renderWindow()->SetSize(400, 400);
+    QResizeEvent resized(view.size(), {});
+    QApplication::sendEvent(&view, &resized);
+    connect(&view, &SliceView::sceneChanged, &view, &SliceView::refresh);
+    sendGesture(view, Qt::ZoomNativeGesture, 5.0);
+
+    vtkRenderer* renderer = view.renderWindow()->GetRenderers()->GetFirstRenderer();
+    for (const QPoint& far : {QPoint(390, 390), QPoint(-370, 390), QPoint(390, -370)}) {
+      for (int drag = 0; drag < 9; ++drag) {
+        sendDrag(view, Qt::MiddleButton, {10, 10}, far);
+      }
+      const double* centre = renderer->GetActiveCamera()->GetFocalPoint();
+      const double x = std::cos(angle) * centre[0] + std::sin(angle) * centre[1];
+      const double y = std::cos(angle) * centre[1] - std::sin(angle) * centre[0];
+      QVERIFY2(x > 0.0 && x < 100.0 && y > 0.0 && y < 60.0,
+               qPrintable(QStringLiteral("%1, %2").arg(x).arg(y)));
+    }
+
+    // Wherever the crosshair goes from there, the view follows.
+    for (const int x : {0, 50, 100}) {
+      for (const int y : {0, 30, 60}) {
+        QVERIFY(scene.setCursor({x, y, 2}));
+        view.refresh();
+        const auto world = scene.voxelToWorld({static_cast<double>(x), static_cast<double>(y), 2});
+        renderer->SetWorldPoint(world[0], world[1], world[2], 1.0);
+        renderer->WorldToDisplay();
+        const double* at = renderer->GetDisplayPoint();
+        QVERIFY(at[0] >= 0.0 && at[0] <= 400.0 && at[1] >= 0.0 && at[1] <= 400.0);
+      }
+    }
+  }
+
+  // With few slices, the handle can land away from the pointer that pressed the track.
+  void sliceSliderDragsFromItsTrack() {
+    VolumeScene scene({volume(VolumeKind::Intensity, VTK_FLOAT, {6, 6, 5}, {})}, {});
+    SliceView view(scene, SliceOrientation::Axial, nullptr);
+    view.resize(400, 400);
+    QResizeEvent resized(view.size(), {});
+    QApplication::sendEvent(&view, &resized);
+    auto* slider = view.findChild<QSlider*>();
+    slider->ensurePolished();
+    const int x = slider->width() / 2;
+    const int bottom = slider->height() - 1;
+    for (int y = 0; y <= bottom; y += 5) {
+      QTest::mouseClick(slider, Qt::LeftButton, Qt::NoModifier, {x, y});
+      QVERIFY(qAbs(slider->value() - 4.0 * (bottom - y) / bottom) < 0.6);
+      sendDrag(*slider, Qt::LeftButton, {x, y}, {x, bottom});
+      QCOMPARE(slider->value(), 0);
+      sendDrag(*slider, Qt::LeftButton, {x, y}, {x, 0});
+      QCOMPARE(slider->value(), 4);
+    }
+    QCOMPARE(scene.cursor()[2], 4);
+  }
+
+  // Two fingers move a zoomed image, also while they pinch, and step slices otherwise.
+  void sliceViewFollowsTrackpad() {
+    VolumeScene scene({volume(VolumeKind::Intensity, VTK_FLOAT, {101, 101, 50}, {})}, {});
+    SliceView view(scene, SliceOrientation::Axial, nullptr);
+    view.resize(400, 400);
+    view.renderWindow()->SetSize(400, 400);
+    QResizeEvent resized(view.size(), {});
+    QApplication::sendEvent(&view, &resized);
+    connect(&view, &SliceView::sceneChanged, &view, &SliceView::refresh);
+    vtkCamera* camera = view.renderWindow()->GetRenderers()->GetFirstRenderer()->GetActiveCamera();
+    const double fit = camera->GetParallelScale();
+    const auto slice = [&scene]() { return scene.cursor()[2]; };
+    const auto across = [camera]() { return camera->GetFocalPoint()[0]; };
+    const auto scroll = [&view](Qt::ScrollPhase phase,
+                                const QPoint& pixels,
+                                Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+      QWheelEvent wheel(QPointF(200, 200),
+                        view.mapToGlobal(QPoint(200, 200)),
+                        pixels,
+                        pixels * 2,
+                        Qt::NoButton,
+                        modifiers,
+                        phase,
+                        false);
+      QApplication::sendEvent(&view, &wheel);
+    };
+
+    const int start = slice();
+    scroll(Qt::ScrollBegin, {0, 60});
+    QCOMPARE(slice(), start + 1);
+
+    // The scroll under way moves the image once a pinch starts.
+    sendGesture(view, Qt::ZoomNativeGesture, 3.0);
+    const double centre = across();
+    QVERIFY(qAbs(camera->GetParallelScale() - fit / 4.0) < 1e-6 * fit);
+    scroll(Qt::ScrollUpdate, {30, 60});
+    QCOMPARE(slice(), start + 1);
+    QVERIFY(qAbs(qAbs(across() - centre) - 30.0 * 2.0 * camera->GetParallelScale() / 400.0) < 1e-6);
+
+    // Shift steps slices, through the momentum after the key is released.
+    const double moved = across();
+    scroll(Qt::ScrollBegin, {0, 60}, Qt::ShiftModifier);
+    scroll(Qt::ScrollMomentum, {0, 60});
+    QCOMPARE(slice(), start + 3);
+    QCOMPARE(across(), moved);
+
+    // Without Shift the image moves; momentum keeps moving it after a fit.
+    scroll(Qt::ScrollBegin, {-10, 0});
+    QVERIFY(across() != moved);
+    sendGesture(view, Qt::SmartZoomNativeGesture, 0.0);
+    QCOMPARE(camera->GetParallelScale(), fit);
+    scroll(Qt::ScrollMomentum, {0, 60});
+    QCOMPARE(slice(), start + 3);
+    sendGesture(view, Qt::SmartZoomNativeGesture, 0.0);
+    QVERIFY(camera->GetParallelScale() < fit);
+  }
+
+  // In a view wider than the volume and away from the window's corner.
+  void pinchKeepsThePointUnderThePointer() {
+    VolumeScene scene({volume(VolumeKind::Intensity, VTK_FLOAT, {101, 101, 5}, {})}, {});
+    QWidget window;
+    SliceView view(scene, SliceOrientation::Axial, &window);
+    view.setGeometry(300, 200, 600, 300);
+    view.renderWindow()->SetSize(600, 300);
+    QResizeEvent resized(view.size(), {});
+    QApplication::sendEvent(&view, &resized);
+    vtkRenderer* renderer = view.renderWindow()->GetRenderers()->GetFirstRenderer();
+    const QPoint pointer(370, 90);
+    const auto under = [&]() {
+      renderer->SetDisplayPoint(pointer.x(), 300 - pointer.y(), 0.0);
+      renderer->DisplayToWorld();
+      return QPointF(renderer->GetWorldPoint()[0], renderer->GetWorldPoint()[1]);
+    };
+    const QPointF start = under();
+    for (const double change : {0.2, 0.2, 0.5, 1.0, -0.1, 0.4}) {
+      sendGesture(view, Qt::ZoomNativeGesture, change, pointer);
+      const QPointF drift = under() - start;
+      QVERIFY2(drift.manhattanLength() < 0.01,
+               qPrintable(QString::number(drift.manhattanLength())));
+    }
+  }
+
+  void pinchZoomsTheMeshView() {
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, testMeshes(1), {});
+    vtkCamera* camera = view->renderer_.getRenderer()->GetActiveCamera();
+    const double distance = camera->GetDistance();
+    const double angle = camera->GetViewAngle();
+    sendGesture(*view->vtkWidget_, Qt::RotateNativeGesture, 20.0);
+    QCOMPARE(camera->GetDistance(), distance);
+    sendGesture(*view->vtkWidget_, Qt::ZoomNativeGesture, 0.5);
+    QVERIFY(camera->GetDistance() < distance || camera->GetViewAngle() < angle);
+
+    // What lies under a pointer that stays, and where a pinned card goes, both change.
+    const QPoint pointer = widgetPointAt(*view, 0.4, 0.4).toPoint();
+    view->probeAction_->setChecked(true);
+    sendGesture(*view->vtkWidget_, Qt::ZoomNativeGesture, 0.1, pointer);
+    QVERIFY(view->probeTimer_->isActive());
+    QCOMPARE(view->probePos_, QPointF(pointer));
+    view->pinProbe(pointer);
+    view->probeTimer_->stop();
+    sendGesture(*view->vtkWidget_, Qt::ZoomNativeGesture, 0.1, pointer);
+    QVERIFY(view->probeTimer_->isActive());
+  }
+
+  void sliceViewEnlarges() {
+    vtkNew<CountingWindow> window;
+    MeshLoadResult load = testMeshes(1);
+    load.volumes.push_back(volume(VolumeKind::Intensity, VTK_FLOAT, {4, 4, 4}, {}));
+    auto view = viewer(window, std::move(load), {});
+    SliceView* coronal = view->sliceViews_[1];
+    const auto shown = [&view]() {
+      return std::count_if(view->sliceViews_.begin(),
+                           view->sliceViews_.end(),
+                           [](const SliceView* slice) { return !slice->isHidden(); });
+    };
+    const auto width = [&view, coronal]() {
+      view->centralWidget()->layout()->invalidate(); // an unshown window defers its resize
+      view->centralWidget()->layout()->activate();
+      return coronal->parentWidget()->width();
+    };
+    const QSize size = view->centralWidget()->size();
+    const int before = width();
+    QTest::mouseDClick(coronal, Qt::LeftButton);
+    QCOMPARE(shown(), 1);
+    QVERIFY(width() > before);
+    QVERIFY(!view->vtkWidget_->isHidden());
+
+    // An open panel of the rail still fits in the 3-D view.
+    const std::vector<std::pair<QAction*, QWidget*>> panels{
+        {view->layersAction_, view->layersPanel_},
+        {view->colorAction_, view->colorPanel_},
+        {view->styleAction_, view->stylePanel_}};
+    for (const int available : {720, 1300}) {
+      view->centralWidget()->resize(available, 800);
+      const int alone = width();
+      QVERIFY(alone > available / 2);
+      for (const auto& [open, panel] : panels) {
+        open->setChecked(true);
+        QVERIFY(width() < alone);
+        view->onViewportResize();
+        QVERIFY(view->vtkWidget_->rect().contains(panel->geometry()));
+        open->setChecked(false);
+      }
+    }
+    view->centralWidget()->resize(size);
+
+    // An unshown window dispatches no shortcuts.
+    for (QAction* action : view->actions()) {
+      if (action->shortcut() == QKeySequence(Qt::Key_Escape))
+        action->trigger();
+    }
+    QCOMPARE(shown(), 3);
+    QCOMPARE(width(), before);
   }
 
   // A focused slice view keeps the viewer's own keys.

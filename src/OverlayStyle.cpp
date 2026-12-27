@@ -5,6 +5,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStyle>
@@ -19,6 +20,14 @@ QPointF mouseLocalPos(const QMouseEvent* ev) {
   return ev->position();
 #else
   return ev->localPos();
+#endif
+}
+
+QPointF gesturePos(const QWidget* widget, const QNativeGestureEvent* ev) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  return widget->mapFromGlobal(ev->globalPosition().toPoint());
+#else
+  return widget->mapFromGlobal(ev->globalPos());
 #endif
 }
 
