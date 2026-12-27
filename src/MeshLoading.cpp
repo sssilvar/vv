@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <system_error>
 #include <vtkDataArray.h>
 #include <vtkFieldData.h>
@@ -20,6 +22,18 @@ std::string basenameOf(const std::string& path) {
     return path;
   }
   return path.substr(slash + 1);
+}
+
+// Keep the differing folders when several paths end in the same file name.
+size_t sharedDirectoryLength(const std::set<std::string>& paths) {
+  const auto& first = *paths.begin();
+  const auto& last = *paths.rbegin();
+  size_t length = 0;
+  for (size_t i = 0; i < std::min(first.size(), last.size()) && first[i] == last[i]; ++i) {
+    if (first[i] == '/' || first[i] == '\\')
+      length = i + 1;
+  }
+  return length;
 }
 
 std::string partNameFromMesh(vtkDataSet* mesh) {
@@ -178,12 +192,28 @@ void overlayGroups(LoadedMeshes& meshes) {
     merged.partIndices.insert(
         merged.partIndices.end(), group.partIndices.begin(), group.partIndices.end());
   }
+  // A later file can make an earlier prefix ambiguous. Start from the name in each mesh.
+  std::map<std::string, size_t> partsPerFile;
+  std::map<std::string, std::set<std::string>> pathsByFilename;
+  std::map<std::string, std::vector<size_t>> partsByName;
   for (const size_t part : merged.partIndices) {
-    const std::string& file = meshes.names[part];
-    const std::string name = basenameOf(file);
-    if (std::count(meshes.names.begin(), meshes.names.end(), file) > 1 &&
-        meshes.partNames[part].rfind(name, 0) != 0) {
-      meshes.partNames[part].insert(0, name + " · ");
+    const auto& file = meshes.names[part];
+    if (++partsPerFile[file] == 1)
+      pathsByFilename[basenameOf(file)].insert(file);
+    partsByName[partNameFromMesh(meshes.meshes[part])].push_back(part);
+  }
+  for (const auto& [name, parts] : partsByName) {
+    for (const size_t part : parts) {
+      const auto& file = meshes.names[part];
+      if (partsPerFile.at(file) == 1 && (name.empty() || parts.size() == 1))
+        continue;
+      const auto& paths = pathsByFilename.at(basenameOf(file));
+      const auto prefix = file.substr(sharedDirectoryLength(paths)) + " · ";
+      auto& display = meshes.partNames[part];
+      if (!name.empty())
+        display = prefix + name;
+      else if (display.rfind(prefix, 0) != 0 && display != basenameOf(file))
+        display.insert(0, prefix);
     }
   }
   meshes.groups = {std::move(merged)};

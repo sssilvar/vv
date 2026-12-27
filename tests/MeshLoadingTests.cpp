@@ -109,22 +109,24 @@ bool loadsNiftiLabelSurfaces(const std::string& path) {
          result.volumes[0].firstPart == 0;
 }
 
+// A label map 6 voxels wide and high with one value everywhere.
+void writeFilledNifti(const std::string& path, int depth, double value) {
+  vtkNew<vtkImageData> image;
+  image->SetDimensions(6, 6, depth);
+  image->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
+  image->GetPointData()->GetScalars()->Fill(value);
+  vtkNew<vtkNIFTIImageWriter> writer;
+  writer->SetInputData(image);
+  writer->SetFileName(path.c_str());
+  writer->Write();
+}
+
 // A label that fills the grid, or a grid one voxel thick, still gets a closed surface. A map
 // without labels is rejected.
 bool loadsNiftiLabelFillingGrid(const std::string& path) {
-  vtkNew<vtkNIFTIImageWriter> writer;
-  writer->SetFileName(path.c_str());
-  const auto load = [&](int depth, double value) {
-    vtkNew<vtkImageData> image;
-    image->SetDimensions(6, 6, depth);
-    image->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
-    image->GetPointData()->GetScalars()->Fill(value);
-    writer->SetInputData(image);
-    writer->Write();
-    return loadMeshes({path});
-  };
   for (const int depth : {6, 1}) {
-    const MeshLoadResult result = load(depth, 2.0);
+    writeFilledNifti(path, depth, 2.0);
+    const MeshLoadResult result = loadMeshes({path});
     if (!result.ok || result.meshes.partNames != std::vector<std::string>{"Label 2"} ||
         result.volumes[0].volume.labels != std::vector<double>{2.0}) {
       return false;
@@ -134,7 +136,8 @@ bool loadsNiftiLabelFillingGrid(const std::string& path) {
       return false;
     }
   }
-  return load(6, 0.0).exitCode == 3;
+  writeFilledNifti(path, 6, 0.0);
+  return loadMeshes({path}).exitCode == 3;
 }
 
 // Other volumes load as a voxel grid alone, with no mesh or group.
@@ -255,6 +258,43 @@ bool readsQuotedCsvRecords(const std::string& prefix) {
          labels.at(3).name == "5\" graft";
 }
 
+// Parts named the same in several files get their file as a prefix, also when a file joins
+// later. Other single-part files keep their name.
+bool prefixesSharedPartNames(const std::string& prefix) {
+  const std::vector<std::string> paths{prefix + "_a.nii", prefix + "_b.nii", prefix + "_c.nii"};
+  const std::string other = prefix + "_other.nii";
+  for (const std::string& path : paths) {
+    writeFilledNifti(path, 6, 1.0);
+  }
+  writeFilledNifti(other, 6, 2.0);
+  MeshLoadResult result = loadMeshes({paths[0], other, paths[1]});
+  if (!result.ok) {
+    return false;
+  }
+  overlayGroups(result.meshes);
+  appendFile(result, paths[2], parser::nifti(paths[2]));
+  overlayGroups(result.meshes);
+
+  const std::string file = prefix.substr(prefix.find_last_of("/\\") + 1);
+  std::vector<std::string> names{
+      file + "_a.nii · Label 1", "Label 2", file + "_b.nii · Label 1", file + "_c.nii · Label 1"};
+  const bool distinct = result.meshes.partNames == names;
+
+  // A later file can also share a filename with a part that already has a prefix.
+  const auto mask = parser::nifti(paths[0]);
+  appendFile(result, "case/gt/segmentation.nii", mask);
+  overlayGroups(result.meshes);
+  appendFile(result, "case/pred/segmentation.nii", mask);
+  overlayGroups(result.meshes);
+  for (const std::string& path : paths) {
+    std::remove(path.c_str());
+  }
+  std::remove(other.c_str());
+  names.emplace_back("gt/segmentation.nii · Label 1");
+  names.emplace_back("pred/segmentation.nii · Label 1");
+  return distinct && result.meshes.partNames == names;
+}
+
 // Overlaid files share one group; parts of multipart files keep their file as a prefix.
 bool overlaysFilesInOneGroup(const std::string& labelPath, const std::string& meshPath) {
   if (!writeNifti(labelPath, VTK_UNSIGNED_CHAR, 1.0)) {
@@ -342,7 +382,7 @@ int main(int argc, char* argv[]) {
       loadsNiftiLabelSurfaces(niftiPath) && loadsNiftiLabelFillingGrid(niftiPath);
   const bool niftiVolume = loadsNiftiIntensityVolume(niftiPath);
   const bool degenerateSform = ignoresDegenerateNiftiSform(niftiPath);
-  const bool overlaid = overlaysFilesInOneGroup(niftiPath, path);
+  const bool overlaid = overlaysFilesInOneGroup(niftiPath, path) && prefixesSharedPartNames(path);
   const bool companions = findsSegmentationCompanions(path);
   const bool quoted = readsQuotedCsvRecords(path);
   const bool truncated = rejectsTruncatedNifti(path);

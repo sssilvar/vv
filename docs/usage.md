@@ -31,7 +31,7 @@ Stdin is copied to a temporary file before loading. Only content-recognized form
 
 | Option                   | Effect                                                                                                                |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `-o`, `--overlay`        | Show all files together in one view instead of side by side; parts of multipart files are prefixed with their file name. Implied by NIfTI inputs. |
+| `-o`, `--overlay`        | Show all files together in one view. Parts of multipart files and parts with shared names show their file names, including folders when needed. NIfTI inputs imply this option. |
 | `-e`, `--explode`        | Show [fields side by side](#several-fields-at-once), up to 16 per page. `-s` and `--split` do the same.               |
 | `-a`, `--annotate`       | Open the [annotation tools](#labels) for one file without playback.                                                   |
 | `-C`, `--common-cat-lut` | Assign matching category values the same palette position across fields.                                              |
