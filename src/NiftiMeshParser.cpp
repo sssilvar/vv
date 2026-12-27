@@ -10,6 +10,7 @@
 #include <vector>
 #include <vtkDataArray.h>
 #include <vtkDiscreteFlyingEdges3D.h>
+#include <vtkErrorCode.h>
 #include <vtkImageData.h>
 #include <vtkMatrix4x4.h>
 #include <vtkNIFTIImageReader.h>
@@ -118,7 +119,9 @@ std::optional<Volume> readVolume(const std::string& filename, std::set<double>& 
   reader->Update();
   vtkImageData* image = reader->GetOutput();
   vtkDataArray* scalars = image ? image->GetPointData()->GetScalars() : nullptr;
-  if (!scalars || scalars->GetNumberOfTuples() == 0) {
+  // A file that ends early leaves the scalars allocated.
+  if (reader->GetErrorCode() != vtkErrorCode::NoError || !scalars ||
+      scalars->GetNumberOfTuples() == 0) {
     std::cerr << "Failed to read NIfTI file: " << filename << '\n';
     return {};
   }
