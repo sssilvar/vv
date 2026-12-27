@@ -87,7 +87,8 @@ private:
   std::array<double, 2> pan_{};   // world offset from the volume's centre, across and up the screen
   std::array<int, 3> revealed_{}; // the crosshair within the slice that revealCursor last saw
   double wheelRemainder_ = 0.0;
-  bool scrollPans_ = false; // whether the current trackpad scroll moves the image
+  enum class Scroll { Slices, Pan, Zoom };
+  Scroll scroll_ = Scroll::Slices; // what the scroll under way does
   Qt::MouseButton dragButton_ = Qt::NoButton;
   QPoint dragFrom_;       // the last pointer position while dragButton_ is held
   bool panning_ = false;  // whether that drag moves the image

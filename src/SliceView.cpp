@@ -473,7 +473,7 @@ bool SliceView::event(QEvent* event) {
     const auto* gesture = static_cast<QNativeGestureEvent*>(event);
     const QPointF pos = gesturePos(this, gesture);
     if (gesture->gestureType() == Qt::ZoomNativeGesture) {
-      scrollPans_ = true; // fingers that slide while they pinch move the image
+      scroll_ = Scroll::Pan; // fingers that slide while they pinch move the image
       zoomAt(pos, 1.0 + gesture->value());
     } else if (gesture->gestureType() == Qt::SmartZoomNativeGesture) {
       if (zoom_ > 1.0) {
@@ -550,13 +550,19 @@ void SliceView::wheelEvent(QWheelEvent* event) {
   const double steps = (delta.y() != 0 ? delta.y() : delta.x()) / 120.0;
   // Only trackpads report phases. What a scroll does holds until the fingers lift and through
   // the momentum after, whatever a pinch or a released key changes meanwhile.
-  if (event->phase() == Qt::ScrollBegin) {
-    scrollPans_ = pannable() && !event->modifiers().testFlag(Qt::ShiftModifier);
+  if (event->phase() == Qt::NoScrollPhase) {
+    scroll_ = Scroll::Slices;
+  } else if (event->phase() == Qt::ScrollBegin) {
+    const bool pans = pannable() && !event->modifiers().testFlag(Qt::ShiftModifier);
+    scroll_ = pans ? Scroll::Pan : Scroll::Slices;
     wheelRemainder_ = 0.0;
   }
-  if (event->modifiers() & Qt::ControlModifier) {
+  if (event->modifiers().testFlag(Qt::ControlModifier)) {
+    scroll_ = Scroll::Zoom;
+  }
+  if (scroll_ == Scroll::Zoom) {
     zoomAt(event->position(), std::pow(1.2, steps));
-  } else if (event->phase() != Qt::NoScrollPhase && scrollPans_) {
+  } else if (scroll_ == Scroll::Pan) {
     panBy(event->pixelDelta());
   } else {
     // Trackpads send fractions of a notch; keep them until they add up to a slice.
