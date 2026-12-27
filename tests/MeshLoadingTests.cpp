@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -129,6 +130,38 @@ bool ignoresDegenerateNiftiSform(const std::string& path) {
          result.volumes[0].volume.toWorld->Determinant() == 1.0;
 }
 
+// Values that hardly compress, so half of a .nii.gz still holds the header and some voxels.
+bool writeTruncatedNifti(const std::string& path) {
+  vtkNew<vtkImageData> image;
+  image->SetDimensions(16, 16, 16);
+  image->AllocateScalars(VTK_FLOAT, 1);
+  auto* values = static_cast<float*>(image->GetScalarPointer());
+  for (int i = 0; i < 4096; ++i) {
+    values[i] = std::sin(static_cast<float>(i * i));
+  }
+  vtkNew<vtkNIFTIImageWriter> writer;
+  writer->SetInputData(image);
+  writer->SetFileName(path.c_str());
+  writer->Write();
+  if (writer->GetErrorCode() != 0 || !loadMeshes({path}).ok) {
+    return false;
+  }
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) / 2);
+  return true;
+}
+
+bool rejectsTruncatedNifti(const std::string& prefix) {
+  for (const std::string suffix : {"_cut.nii", "_cut.nii.gz"}) {
+    const std::string path = prefix + suffix;
+    const bool rejected = writeTruncatedNifti(path) && loadMeshes({path}).exitCode == 3;
+    std::remove(path.c_str());
+    if (!rejected) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // A segmentation brings the volume beside it and takes names and colors from its CSV.
 bool findsSegmentationCompanions(const std::string& prefix) {
   const std::string labels = prefix + "_segmentation.nii";
@@ -160,7 +193,12 @@ bool findsSegmentationCompanions(const std::string& prefix) {
   std::ofstream(volume) << "not NIfTI";
   result = loadMeshes({labels});
   addCompanionVolume(result);
-  const bool unreadable = result.ok && result.volumes.size() == 1;
+  bool unreadable = result.ok && result.volumes.size() == 1;
+  if (!writeTruncatedNifti(volume)) {
+    return false;
+  }
+  addCompanionVolume(result);
+  unreadable = unreadable && result.volumes.size() == 1;
 
   // Nor does a companion that turns out to be a label map.
   if (!writeNifti(volume, VTK_UNSIGNED_CHAR, 1.0)) {
@@ -278,8 +316,10 @@ int main(int argc, char* argv[]) {
   const bool overlaid = overlaysFilesInOneGroup(niftiPath, path);
   const bool companions = findsSegmentationCompanions(path);
   const bool quoted = readsQuotedCsvRecords(path);
+  const bool truncated = rejectsTruncatedNifti(path);
   std::remove(niftiPath.c_str());
-  if (!niftiLabels || !niftiVolume || !degenerateSform || !overlaid || !companions || !quoted) {
+  if (!niftiLabels || !niftiVolume || !degenerateSform || !overlaid || !companions || !quoted ||
+      !truncated) {
     std::cerr << "Incorrect NIfTI or overlay handling\n";
     std::remove(path.c_str());
     return 1;
