@@ -155,6 +155,7 @@ add_library(vv_mesh STATIC
   src/MeshLoading.cpp
   src/MeshParser.cpp
   src/NiftiMeshParser.cpp
+  src/SegmentationFiles.cpp
   src/TemporalSource.cpp
   src/VTKHDFMeshParser.cpp
   src/VTKMeshParser.cpp
@@ -163,6 +164,7 @@ add_library(vv_mesh STATIC
   src/mesh_utils.cpp
   src/include/MeshLoading.h
   src/include/MeshParser.h
+  src/include/SegmentationFiles.h
   src/include/Volume.h
   src/include/TemporalSource.h
   src/include/mesh_utils.h

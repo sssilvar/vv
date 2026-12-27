@@ -1,5 +1,7 @@
 #include "MeshLoading.h"
+#include "SegmentationFiles.h"
 
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -126,6 +128,66 @@ bool ignoresDegenerateNiftiSform(const std::string& path) {
          result.volumes[0].volume.toWorld->Determinant() == 1.0;
 }
 
+// A segmentation brings the volume beside it and takes names and colors from its CSV.
+bool findsSegmentationCompanions(const std::string& prefix) {
+  const std::string labels = prefix + "_segmentation.nii";
+  const std::string csv = prefix + "_segmentation.csv";
+  const std::string volume = prefix + "_volume.nii.gz";
+  if (!writeNifti(labels, VTK_UNSIGNED_CHAR, 1.0) || !writeNifti(volume, VTK_FLOAT, 1.0)) {
+    return false;
+  }
+  std::ofstream(csv) << "\xEF\xBB\xBFlabel,name,red,green,blue,mesh\r\n"
+                        "1,\"Atrium, \"\"left\"\"\",255,0,51,mesh_1\r\n"
+                        "3,,,,,mesh_2\r\n"
+                        "bad,skipped\r\n";
+  MeshLoadResult result = loadMeshes({labels});
+  const bool labeled =
+      result.ok && result.volumes.size() == 1 &&
+      result.meshes.partNames == std::vector<std::string>{"Atrium, \"left\"", "Label 3"} &&
+      result.meshes.partHasColors == std::vector<bool>{true, false} &&
+      std::abs(result.meshes.partColors[0][0] - 1.0) < 1e-6 &&
+      std::abs(result.meshes.partColors[0][2] - 0.2) < 1e-6;
+
+  // Once: a second call finds an intensity volume already there.
+  addCompanionVolume(result);
+  addCompanionVolume(result);
+  const bool found = result.volumes.size() == 2 &&
+                     result.volumes[1].volume.kind == VolumeKind::Intensity &&
+                     result.meshes.groups.size() == 1;
+
+  // A companion that is not a readable volume leaves the segmentation alone.
+  std::ofstream(volume) << "not NIfTI";
+  result = loadMeshes({labels});
+  addCompanionVolume(result);
+  const bool unreadable = result.ok && result.volumes.size() == 1;
+
+  // Nor does a companion that turns out to be a label map.
+  if (!writeNifti(volume, VTK_UNSIGNED_CHAR, 1.0)) {
+    return false;
+  }
+  addCompanionVolume(result);
+  const bool notIntensity = result.volumes.size() == 1 && !parser::niftiIntensity(volume) &&
+                            parser::nifti(volume).parts.size() == 2;
+  for (const std::string& path : {labels, csv, volume}) {
+    std::remove(path.c_str());
+  }
+  return labeled && found && unreadable && notIntensity;
+}
+
+// A quoted field runs across lines, and a quote inside a field is only a character.
+bool readsQuotedCsvRecords(const std::string& prefix) {
+  const std::string csv = prefix + "_labels.csv";
+  std::ofstream(csv) << "label,name,notes,red,green,blue\n"
+                        "1,\"Left\r\natrium\",\"multi\n2,two,xyz\",255,0,51\n"
+                        "3,5\" graft,,,,\n"
+                        "4,\"never closed,,,,\n"
+                        "5,lost,,,,\n";
+  const auto labels = labelsBeside(prefix + "_labels.nii");
+  std::remove(csv.c_str());
+  return labels.size() == 2 && labels.at(1).name == "Left atrium" && labels.at(1).color &&
+         labels.at(3).name == "5\" graft";
+}
+
 // Overlaid files share one group; parts of multipart files keep their file as a prefix.
 bool overlaysFilesInOneGroup(const std::string& labelPath, const std::string& meshPath) {
   if (!writeNifti(labelPath, VTK_UNSIGNED_CHAR, 1.0)) {
@@ -198,8 +260,10 @@ int main(int argc, char* argv[]) {
   const bool niftiVolume = loadsNiftiIntensityVolume(niftiPath);
   const bool degenerateSform = ignoresDegenerateNiftiSform(niftiPath);
   const bool overlaid = overlaysFilesInOneGroup(niftiPath, path);
+  const bool companions = findsSegmentationCompanions(path);
+  const bool quoted = readsQuotedCsvRecords(path);
   std::remove(niftiPath.c_str());
-  if (!niftiLabels || !niftiVolume || !degenerateSform || !overlaid) {
+  if (!niftiLabels || !niftiVolume || !degenerateSform || !overlaid || !companions || !quoted) {
     std::cerr << "Incorrect NIfTI or overlay handling\n";
     std::remove(path.c_str());
     return 1;

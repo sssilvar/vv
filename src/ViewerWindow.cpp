@@ -805,7 +805,8 @@ void ViewerWindow::refreshSliceViews() {
 
 void ViewerWindow::setupWindowTitle() {
   if (load_.meshes.names.empty() && !load_.volumes.empty()) {
-    setWindowTitle(overlay::fromView(load_.volumes.front().name) + QStringLiteral("[*] - vv"));
+    setWindowTitle(QFileInfo(overlay::fromView(load_.volumes.front().path)).fileName() +
+                   QStringLiteral("[*] - vv"));
     return;
   }
   if (load_.meshes.names.empty() || load_.meshes.names.front().empty()) {

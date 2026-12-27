@@ -47,7 +47,7 @@ Download the portable `.exe` and pass it a mesh file from a terminal. It extract
 vv mesh.vtk                   # Inspect one mesh
 vv before.vtk after.vtk       # Compare files side by side, each on its own field
 vv -o atrium.vtk cath.vtk     # Overlay files in one view
-vv ct.nii.gz seg.nii.gz       # Slice views of a volume and its labels
+vv segmentation.nii.gz        # Slice views of labels and the volume.nii.gz beside them
 vv --help                    # Command-line options
 ```
 

@@ -27,7 +27,7 @@ struct LoadedMeshes {
 // A file's voxel grid, shown in the slice views.
 struct LoadedVolume {
   Volume volume;
-  std::string name;     // the file's base name
+  std::string path;
   size_t firstPart = 0; // Labels: the mesh index of volume.labels' first part
 };
 
@@ -49,6 +49,12 @@ struct MeshLoadResult {
 using MeshReader = std::optional<parser::Result>(const std::string&, std::string& error);
 MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles,
                           MeshReader* fallback = nullptr);
+
+// Adds what a parser read from the file, which must hold parts or a volume.
+void appendFile(MeshLoadResult& result, const std::string& filename, parser::Result parsed);
+
+// Without an intensity volume, adds the one found beside the first segmentation that has one.
+void addCompanionVolume(MeshLoadResult& result);
 
 // Merges every file into one group so they share a view. Parts of a multipart file
 // keep their file name as a prefix to stay distinguishable.

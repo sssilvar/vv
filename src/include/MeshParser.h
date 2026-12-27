@@ -32,6 +32,8 @@ Result freeSurfer(const std::string& filename);
 Result lsDyna(const std::string& filename);
 Result stl(const std::string& filename);
 Result nifti(const std::string& filename);
+// Empty for a label map, without the cost of its surfaces.
+std::optional<Volume> niftiIntensity(const std::string& filename);
 
 void setPartName(vtkDataSet* mesh, const std::string& name);
 void setPartColor(vtkDataSet* mesh, double red, double green, double blue);
