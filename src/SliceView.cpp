@@ -1,10 +1,17 @@
 #include "SliceView.h"
 
+#include "LucideIcon.h"
 #include "OverlayStyle.h"
 
+#include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QStyleOptionSlider>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -31,6 +38,11 @@
 namespace {
 
 constexpr int kBadgeMargin = 8;
+constexpr int kControlSize = 24;
+constexpr int kHandleSize = 12;
+constexpr double kMaxZoom = 64.0;
+constexpr double kKeyZoom = 1.25;
+constexpr double kTapZoom = 3.0;
 // Pixels of right drag that change window or level by the initial window.
 constexpr double kWindowDragPixels = 300.0;
 
@@ -48,6 +60,43 @@ constexpr std::array<ViewConvention, 3> kConventions{{
     {"Coronal", {0.0, -1.0, 0.0}, {0.0, 0.0, 1.0}},
     {"Axial", {0.0, 0.0, 1.0}, {0.0, 1.0, 0.0}},
 }};
+
+// A press on the track takes the handle there, and the wheel is left to the view.
+class SliceSlider : public QSlider {
+public:
+  using QSlider::QSlider;
+
+protected:
+  void mousePressEvent(QMouseEvent* event) override {
+    QStyleOptionSlider option;
+    initStyleOption(&option);
+    if (event->button() == Qt::LeftButton &&
+        style()->hitTestComplexControl(QStyle::CC_Slider, &option, event->pos(), this) !=
+            QStyle::SC_SliderHandle) {
+      setValue(QStyle::sliderValueFromPosition(
+          minimum(), maximum(), event->pos().y() - kHandleSize / 2, height() - kHandleSize, true));
+      // The slice's place on the track can be away from the pointer, and only a press on the
+      // handle starts a drag.
+      initStyleOption(&option);
+      const QPoint handle =
+          style()
+              ->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this)
+              .center();
+      QMouseEvent grab(event->type(),
+                       handle,
+                       mapToGlobal(handle),
+                       event->button(),
+                       event->buttons(),
+                       event->modifiers());
+      QSlider::mousePressEvent(&grab);
+      return;
+    }
+    QSlider::mousePressEvent(event);
+  }
+  void wheelEvent(QWheelEvent* event) override {
+    event->ignore();
+  }
+};
 
 } // namespace
 
@@ -67,6 +116,7 @@ SliceView::SliceView(VolumeScene& scene, SliceOrientation orientation, QWidget* 
   window->AddRenderer(renderer_);
   // The view handles its own input; VTK's default style would also turn the camera.
   interactor()->SetInteractorStyle(nullptr);
+  ungrabGesture(Qt::PinchGesture); // VTK's grab keeps the native gestures from event()
   renderer_->SetBackground(0.0, 0.0, 0.0);
 
   // The slice plane's world normal, signed to follow the convention, and the
@@ -86,6 +136,19 @@ SliceView::SliceView(VolumeScene& scene, SliceOrientation orientation, QWidget* 
   }
   vtkMath::Normalize(up_.data());
   vtkMath::Cross(direction_.data(), up_.data(), right_.data());
+  for (int axis = 0, side = 0; axis < 3; ++axis) {
+    if (axis == axis_) {
+      continue;
+    }
+    std::array<double, 3> step{};
+    for (int row = 0; row < 3; ++row) {
+      step[static_cast<size_t>(row)] = scene.toWorld()->GetElement(row, axis);
+    }
+    vtkMath::MultiplyScalar(step.data(), scene.spacing()[static_cast<size_t>(axis)]);
+    sides_[static_cast<size_t>(side++)] = {
+        {vtkMath::Dot(step.data(), right_.data()), vtkMath::Dot(step.data(), up_.data())},
+        scene.dimensions()[static_cast<size_t>(axis)] - 1.0};
+  }
 
   vtkNew<vtkImageStack> stack;
   if (vtkImageData* intensity = scene.intensity()) {
@@ -141,12 +204,55 @@ SliceView::SliceView(VolumeScene& scene, SliceOrientation orientation, QWidget* 
   badge_->setAttribute(Qt::WA_TransparentForMouseEvents);
   badge_->move(kBadgeMargin, kBadgeMargin);
 
+  const auto addButton = [this]() {
+    auto* button = new QToolButton(this);
+    button->setFocusPolicy(Qt::NoFocus);
+    button->setCursor(Qt::ArrowCursor);
+    button->setFixedHeight(kControlSize);
+    button->setStyleSheet(QStringLiteral("QToolButton { color: %1; background: %2; border: none;"
+                                         "  font-size: 11px; border-radius: 6px; padding: 0 6px; }"
+                                         "QToolButton:hover { background: %3; }")
+                              .arg(overlay::css(overlay::kText),
+                                   overlay::css(overlay::kSurface),
+                                   overlay::css(overlay::kIconDisabled)));
+    return button;
+  };
+  fit_ = addButton();
+  fit_->setToolTip(QStringLiteral("Fit the slice to the view (0)"));
+  connect(fit_, &QToolButton::clicked, this, &SliceView::resetCamera);
+  enlarge_ = addButton();
+  enlarge_->setFixedWidth(kControlSize);
+  enlarge_->setIconSize({14, 14});
+  connect(enlarge_, &QToolButton::clicked, this, &SliceView::enlargeToggled);
+  setEnlarged(false);
+
+  const int last = scene.dimensions()[static_cast<size_t>(axis_)] - 1;
+  slider_ = new SliceSlider(Qt::Vertical, this);
+  slider_->setRange(0, last);
+  slider_->setVisible(last > 0);
+  slider_->setFocusPolicy(Qt::NoFocus);
+  slider_->setCursor(Qt::ArrowCursor);
+  slider_->setAccessibleName(QLatin1String(view.name) + QStringLiteral(" slice"));
+  slider_->setStyleSheet(
+      QStringLiteral("QSlider { background: transparent; }"
+                     "QSlider::groove:vertical { width: 4px; background: %1; border-radius: 2px; }"
+                     "QSlider::handle:vertical { height: %2px; margin: 0 -4px; border-radius: 6px;"
+                     "  background: %3; }")
+          .arg(overlay::css(overlay::kSurface),
+               QString::number(kHandleSize),
+               overlay::css(overlay::kAccent)));
+  connect(slider_, &QSlider::valueChanged, this, [this](int index) {
+    stepSlice(index - scene_.cursor()[static_cast<size_t>(axis_)]);
+  });
+
   updateSlice();
   fitCamera();
+  revealCursor();
 }
 
 void SliceView::refresh() {
   updateSlice();
+  revealCursor();
   renderWindow()->Render();
 }
 
@@ -168,6 +274,8 @@ void SliceView::updateSlice() {
                       .arg(index + 1)
                       .arg(scene_.dimensions()[static_cast<size_t>(axis_)]));
   badge_->adjustSize();
+  const QSignalBlocker blocked(slider_);
+  slider_->setValue(index);
   renderer_->ResetCameraClippingRange();
 }
 
@@ -198,17 +306,103 @@ void SliceView::fitCamera() {
       std::array<double, 3>{bounds[1], bounds[3], bounds[5]}.data()));
 
   vtkCamera* camera = renderer_->GetActiveCamera();
+  const double scale = 1.05 * std::max(halfHeight, halfWidth / aspect) / zoom_;
+  // The furthest that zooming in at a point of the slice moves the centre, so that point stays
+  // under the pointer; none at fit. Measured along the slice's sides, which can be tilted.
+  const auto& [u, v] = sides_;
+  const double limit = 0.5 * (1.0 - 1.0 / zoom_);
+  const double area = u.step[0] * v.step[1] - u.step[1] * v.step[0];
+  const double alongU = std::clamp(
+      (pan_[0] * v.step[1] - pan_[1] * v.step[0]) / area, -limit * u.voxels, limit * u.voxels);
+  const double alongV = std::clamp(
+      (u.step[0] * pan_[1] - u.step[1] * pan_[0]) / area, -limit * v.voxels, limit * v.voxels);
+  pan_ = {alongU * u.step[0] + alongV * v.step[0], alongU * u.step[1] + alongV * v.step[1]};
+
   std::array<double, 3> focal{};
   std::array<double, 3> position{};
   for (size_t i = 0; i < 3; ++i) {
-    focal[i] = centre[i] + pan_[i];
+    focal[i] = centre[i] + pan_[0] * right_[i] + pan_[1] * up_[i];
     position[i] = focal[i] - direction_[i] * (diagonal + 1.0);
   }
   camera->SetFocalPoint(focal.data());
   camera->SetPosition(position.data());
   camera->SetViewUp(up_.data());
-  camera->SetParallelScale(1.05 * std::max(halfHeight, halfWidth / aspect) / zoom_);
+  camera->SetParallelScale(scale);
   renderer_->ResetCameraClippingRange();
+
+  fit_->setText(QStringLiteral("%1×").arg(zoom_, 0, 'f', 1));
+  fit_->setVisible(zoom_ > 1.0);
+  fit_->adjustSize();
+  enlarge_->move(width() - kBadgeMargin - enlarge_->width(), kBadgeMargin);
+  fit_->move(enlarge_->x() - 4 - fit_->width(), kBadgeMargin);
+  const int top = enlarge_->geometry().bottom() + 1 + kBadgeMargin;
+  slider_->setGeometry(enlarge_->x(), top, kControlSize, height() - kBadgeMargin - top);
+  if (dragButton_ == Qt::NoButton) {
+    setCursor(pannable() ? Qt::OpenHandCursor : Qt::CrossCursor);
+  }
+}
+
+double SliceView::worldPerPixel() const {
+  return 2.0 * renderer_->GetActiveCamera()->GetParallelScale() / std::max(1, height());
+}
+
+void SliceView::zoomAt(const QPointF& pos, double factor) {
+  const double before = zoom_;
+  zoom_ = std::clamp(zoom_ * factor, 1.0, kMaxZoom);
+  // The point under the pointer stays there.
+  const double shift = worldPerPixel() * (1.0 - before / zoom_);
+  pan_[0] += (pos.x() - 0.5 * width()) * shift;
+  pan_[1] += (0.5 * height() - pos.y()) * shift;
+  fitCamera();
+  renderWindow()->Render();
+}
+
+void SliceView::panBy(const QPoint& pixels) {
+  pan_[0] -= pixels.x() * worldPerPixel();
+  pan_[1] += pixels.y() * worldPerPixel();
+  fitCamera();
+  renderWindow()->Render();
+}
+
+void SliceView::revealCursor() {
+  std::array<int, 3> cursor = scene_.cursor();
+  cursor[static_cast<size_t>(axis_)] = 0;
+  if (cursor == revealed_) {
+    return; // only the slice changed, so a view moved off the crosshair stays there
+  }
+  revealed_ = cursor;
+  // Dragged here, the crosshair may reach the edge; moved from elsewhere, it comes well inside.
+  const double inside = dragButton_ == Qt::LeftButton ? 0.5 : 0.4;
+  const std::array<double, 2> reach{inside * width() * worldPerPixel(),
+                                    inside * height() * worldPerPixel()};
+  const auto bounds = scene_.worldBounds();
+  const auto at = scene_.voxelToWorld({static_cast<double>(scene_.cursor()[0]),
+                                       static_cast<double>(scene_.cursor()[1]),
+                                       static_cast<double>(scene_.cursor()[2])});
+  std::array<double, 3> offset{};
+  for (size_t i = 0; i < 3; ++i) {
+    offset[i] = at[i] - 0.5 * (bounds[2 * i] + bounds[2 * i + 1]);
+  }
+  const std::array<double, 2> screen{vtkMath::Dot(offset.data(), right_.data()),
+                                     vtkMath::Dot(offset.data(), up_.data())};
+  for (size_t i = 0; i < 2; ++i) {
+    pan_[i] = std::clamp(pan_[i], screen[i] - reach[i], screen[i] + reach[i]);
+  }
+  fitCamera();
+  // Near the corner of a tilted slice, the limits can move the view off the crosshair again.
+  // Where zooming in at it would lead, it always shows.
+  if (std::abs(screen[0] - pan_[0]) > (0.5 * width() + 1.0) * worldPerPixel() ||
+      std::abs(screen[1] - pan_[1]) > (0.5 * height() + 1.0) * worldPerPixel()) {
+    pan_ = {screen[0] * (1.0 - 1.0 / zoom_), screen[1] * (1.0 - 1.0 / zoom_)};
+    fitCamera();
+  }
+}
+
+void SliceView::setEnlarged(bool enlarged) {
+  enlarge_->setIcon(lucideIcon(enlarged ? Lucide::Minimize2 : Lucide::Maximize2, 14));
+  enlarge_->setToolTip(enlarged ? QStringLiteral("Show every slice view (Esc)")
+                                : QStringLiteral("Enlarge (double-click)"));
+  enlarge_->setAccessibleName(enlarge_->toolTip());
 }
 
 void SliceView::updateCrosshair() {
@@ -263,63 +457,96 @@ void SliceView::moveCursorTo(const QPoint& pos) {
   }
 }
 
+bool SliceView::event(QEvent* event) {
+  if (event->type() == QEvent::NativeGesture) {
+    const auto* gesture = static_cast<QNativeGestureEvent*>(event);
+    const QPointF pos = gesturePos(this, gesture);
+    if (gesture->gestureType() == Qt::ZoomNativeGesture) {
+      scrollPans_ = true; // fingers that slide while they pinch move the image
+      zoomAt(pos, 1.0 + gesture->value());
+    } else if (gesture->gestureType() == Qt::SmartZoomNativeGesture) {
+      if (zoom_ > 1.0) {
+        resetCamera();
+      } else {
+        zoomAt(pos, kTapZoom);
+      }
+    }
+    return true;
+  }
+  return QVTKOpenGLNativeWidget::event(event);
+}
+
 void SliceView::mousePressEvent(QMouseEvent* event) {
   setFocus(Qt::MouseFocusReason);
+  event->accept();
   if (dragButton_ != Qt::NoButton) {
     return;
   }
   dragButton_ = event->button();
   dragFrom_ = event->pos();
-  if (dragButton_ == Qt::LeftButton) {
+  const bool left = dragButton_ == Qt::LeftButton;
+  panning_ = pannable() && (dragButton_ == Qt::MiddleButton ||
+                            (left && !event->modifiers().testFlag(Qt::ShiftModifier)));
+  clicking_ = left && panning_;
+  if (panning_) {
+    setCursor(Qt::ClosedHandCursor);
+  } else if (left) {
     moveCursorTo(event->pos());
   }
-  event->accept();
 }
 
 void SliceView::mouseMoveEvent(QMouseEvent* event) {
-  if (dragButton_ == Qt::NoButton) {
+  event->accept();
+  const QPoint delta = event->pos() - dragFrom_;
+  if (dragButton_ == Qt::NoButton ||
+      (clicking_ && delta.manhattanLength() < QApplication::startDragDistance())) {
     return;
   }
-  const QPoint delta = event->pos() - dragFrom_;
+  clicking_ = false;
   dragFrom_ = event->pos();
-  switch (dragButton_) {
-  case Qt::LeftButton:
+  if (panning_) {
+    panBy(delta);
+  } else if (dragButton_ == Qt::LeftButton) {
     moveCursorTo(event->pos());
-    break;
-  case Qt::RightButton:
+  } else if (dragButton_ == Qt::RightButton) {
     scene_.adjustWindowLevel(delta.x() / kWindowDragPixels, delta.y() / kWindowDragPixels);
     emit sceneChanged();
-    break;
-  case Qt::MiddleButton: {
-    vtkCamera* camera = renderer_->GetActiveCamera();
-    const double worldPerPixel = 2.0 * camera->GetParallelScale() / std::max(1, height());
-    for (size_t i = 0; i < 3; ++i) {
-      pan_[i] += (-right_[i] * delta.x() + up_[i] * delta.y()) * worldPerPixel;
-    }
-    fitCamera();
-    renderWindow()->Render();
-    break;
   }
-  default:
-    break;
-  }
-  event->accept();
 }
 
 void SliceView::mouseReleaseEvent(QMouseEvent* event) {
-  if (event->button() == dragButton_) {
-    dragButton_ = Qt::NoButton;
-  }
   event->accept();
+  if (event->button() != dragButton_) {
+    return;
+  }
+  if (clicking_) {
+    moveCursorTo(event->pos());
+  }
+  dragButton_ = Qt::NoButton;
+  panning_ = clicking_ = false;
+  setCursor(pannable() ? Qt::OpenHandCursor : Qt::CrossCursor);
+}
+
+void SliceView::mouseDoubleClickEvent(QMouseEvent* event) {
+  event->accept();
+  if (event->button() == Qt::LeftButton) {
+    emit enlargeToggled();
+  }
 }
 
 void SliceView::wheelEvent(QWheelEvent* event) {
   const QPoint delta = event->angleDelta();
   const double steps = (delta.y() != 0 ? delta.y() : delta.x()) / 120.0;
+  // Only trackpads report phases. What a scroll does holds until the fingers lift and through
+  // the momentum after, whatever a pinch or a released key changes meanwhile.
+  if (event->phase() == Qt::ScrollBegin) {
+    scrollPans_ = pannable() && !event->modifiers().testFlag(Qt::ShiftModifier);
+    wheelRemainder_ = 0.0;
+  }
   if (event->modifiers() & Qt::ControlModifier) {
-    zoom_ = std::clamp(zoom_ * std::pow(1.2, steps), 0.25, 64.0);
-    fitCamera();
-    renderWindow()->Render();
+    zoomAt(event->position(), std::pow(1.2, steps));
+  } else if (event->phase() != Qt::NoScrollPhase && scrollPans_) {
+    panBy(event->pixelDelta());
   } else {
     // Trackpads send fractions of a notch; keep them until they add up to a slice.
     wheelRemainder_ += steps;
@@ -345,6 +572,16 @@ void SliceView::keyPressEvent(QKeyEvent* event) {
     break;
   case Qt::Key_PageDown:
     stepSlice(-10);
+    break;
+  case Qt::Key_Plus:
+  case Qt::Key_Equal:
+    zoomAt(QPointF(0.5 * width(), 0.5 * height()), kKeyZoom);
+    break;
+  case Qt::Key_Minus:
+    zoomAt(QPointF(0.5 * width(), 0.5 * height()), 1.0 / kKeyZoom);
+    break;
+  case Qt::Key_0:
+    resetCamera();
     break;
   default:
     QVTKOpenGLNativeWidget::keyPressEvent(event);

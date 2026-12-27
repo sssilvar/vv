@@ -16,6 +16,8 @@
 
 ### Changed
 
+- Zoomed slice views move by dragging, zoom at the pointer with a pinch or Ctrl+scroll and follow the crosshair. **Shift**+drag moves the crosshair at any zoom. Each view has a slice slider, a zoom readout that fits the slice again and a button to enlarge it.
+- On a trackpad, a two-finger scroll moves a zoomed slice, **Shift** with it changes slice and a two-finger double-tap zooms in or fits. Pinch also zooms the 3-D view.
 - Updates verify the release package against GitHub's SHA-256 digest. On Windows, `vv update` replaces the portable launcher in place.
 - Menus, confirmation dialogs and extension management use vv’s own controls. Search colormaps, enter hex colors and cancel running extensions in the viewer.
 - **Compare** opens the field list with the annotated field pinned. Paint from any comparison tile. Undo covers both strokes and label edits.

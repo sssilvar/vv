@@ -43,6 +43,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
@@ -414,11 +415,11 @@ class VtkMouseFilter : public QObject {
 public:
   // onPointerEvent gets first refusal on presses, moves (hover included) and releases
   // over the view; true consumes the event. onHover gets where the pointer hovers the
-  // view with no button held, also after a release or wheel zoom changed what lies
+  // view with no button held, also after a release or zoom changed what lies
   // under it, and std::nullopt once it stops: a press or drag, leaving the view,
   // moving onto an overlay, or onPointerEvent consuming the event. onClick gets where a
   // left or right press was released without dragging, before the release's onHover.
-  // onZoom gets the factor a wheel turn moves the camera by.
+  // onZoom gets the factor a wheel turn or pinch moves the camera by.
   explicit VtkMouseFilter(QWidget* vtkRoot,
                           std::function<void(Qt::KeyboardModifiers)> onSpace,
                           std::function<bool(QMouseEvent*)> onPointerEvent,
@@ -522,13 +523,20 @@ protected:
       }
       return true;
     }
+    case QEvent::NativeGesture: {
+      const auto* gesture = static_cast<QNativeGestureEvent*>(event);
+      if (gesture->gestureType() == Qt::ZoomNativeGesture && onZoom_) {
+        onZoom_(1.0 + gesture->value());
+        hover(gesturePos(widget, gesture));
+      }
+      return true;
+    }
     case QEvent::HoverMove:
-    case QEvent::NativeGesture:
     case QEvent::Gesture:
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate:
     case QEvent::TouchEnd:
-      return true; // block trackpad rotate / pinch gestures
+      return true; // VTK would turn the camera with these
     default:
       if (handleKey(event)) {
         return true;
@@ -734,11 +742,6 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
     toggleBrush();
   if (playbackBar_) {
     restartTrace(); // its label, until a pin gives it a trace
-    // Narrower, the bar's controls would overlap; shorter, the bar would reach the
-    // view's edge or the rail would come down over it.
-    QSize minimum = playbackBarViewMinimum(*playbackBar_, kOverlayMargin);
-    minimum.rheight() += rail_->sizeHint().height() + kOverlayGap;
-    vtkWidget_->setMinimumSize(minimum);
   }
   // A press anywhere else in the view closes the open panel and still does its own job, so
   // a drag on the view still rotates. The rail's buttons toggle and switch panels; the
@@ -791,6 +794,9 @@ void ViewerWindow::buildSliceViews() {
        {SliceOrientation::Axial, SliceOrientation::Coronal, SliceOrientation::Sagittal}) {
     auto* view = new SliceView(*volumeScene_, orientation, column);
     connect(view, &SliceView::sceneChanged, this, &ViewerWindow::refreshSliceViews);
+    connect(view, &SliceView::enlargeToggled, this, [this, view]() {
+      enlargeSliceView(enlarged_ ? nullptr : view);
+    });
     layout->addWidget(view, 1);
     sliceViews_.push_back(view);
   }
@@ -804,6 +810,18 @@ void ViewerWindow::buildSliceViews() {
     volumeScene_->setOutline(!filled);
     refreshSliceViews();
   });
+}
+
+void ViewerWindow::enlargeSliceView(SliceView* view) {
+  enlarged_ = view;
+  for (SliceView* each : sliceViews_) {
+    each->setVisible(!view || each == view);
+    each->setEnlarged(view != nullptr);
+  }
+  auto* beside = static_cast<QHBoxLayout*>(vtkWidget_->parentWidget()->layout());
+  beside->setStretch(0, view ? 1 : 3);
+  beside->setStretch(1, view ? 3 : 2);
+  layoutOverlays();
 }
 
 void ViewerWindow::refreshSliceViews() {
@@ -846,6 +864,7 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
   vtkWidget_ = new MeshViewport(central, [this]() { onViewportResize(); });
   vtkWidget_->setFocusPolicy(Qt::StrongFocus);
   vtkWidget_->setAttribute(Qt::WA_AcceptTouchEvents, false);
+  vtkWidget_->ungrabGesture(Qt::PinchGesture); // VTK's grab keeps the native gestures from us
   layout->addWidget(vtkWidget_, 3);
   if (!load_.volumes.empty()) {
     buildSliceViews();
@@ -1930,7 +1949,6 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
   if (temporal_ && index == load_.temporalMesh) {
     temporal_.reset();
     load_.temporal.reset();
-    vtkWidget_->setMinimumSize(0, 0);
   }
   if (!clearPanes())
     return;
@@ -2990,6 +3008,8 @@ void ViewerWindow::buildRail() {
   QObject::connect(escape, &QAction::triggered, this, [this]() {
     if (QAction* open = panels_->checkedAction()) {
       open->setChecked(false);
+    } else if (enlarged_) {
+      enlargeSliceView(nullptr);
     } else if (pin_) {
       unpin();
     } else {
@@ -3230,10 +3250,33 @@ UpdateButton ViewerWindow::updateButton() {
           }};
 }
 
+void ViewerWindow::syncMinimumSize() {
+  QSize minimum(0, 0);
+  if (playbackBar_) {
+    // Narrower, the bar's controls would overlap; shorter, the bar would reach the
+    // view's edge or the rail would come down over it.
+    minimum = playbackBarViewMinimum(*playbackBar_, kOverlayMargin);
+    minimum.rheight() += rail_->sizeHint().height() + kOverlayGap;
+  }
+  // Beside an enlarged slice, an open panel would not fit in the view's share of the window.
+  for (const QWidget* panel :
+       std::initializer_list<const QWidget*>{layersPanel_, colorPanel_, stylePanel_}) {
+    if (enlarged_ && !panel->isHidden()) {
+      minimum.setWidth(std::max(minimum.width(),
+                                2 * kOverlayMargin + rail_->sizeHint().width() + kRailPanelGap +
+                                    panel->sizeHint().width()));
+    }
+  }
+  vtkWidget_->setMinimumSize(minimum);
+}
+
 void ViewerWindow::layoutOverlays() {
   // A panel's signal can ask before the panes exist.
   if (paneUi_.empty()) {
     return;
+  }
+  if (rail_) {
+    syncMinimumSize();
   }
   if (playbackBar_) {
     playbackBar_->setGeometry(

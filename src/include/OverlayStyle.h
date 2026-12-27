@@ -11,11 +11,14 @@
 class QButtonGroup;
 class QLabel;
 class QMouseEvent;
+class QNativeGestureEvent;
 class QPointF;
 class QScrollArea;
 class QSize;
 
 QPointF mouseLocalPos(const QMouseEvent* ev);
+// Where in widget a trackpad gesture happened. The event's own position is the window's.
+QPointF gesturePos(const QWidget* widget, const QNativeGestureEvent* ev);
 
 // One look for everything floating over the 3-D view: the rail, the panels beside
 // it, the legend, the field pager and the playback bar.
