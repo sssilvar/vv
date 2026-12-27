@@ -1,6 +1,7 @@
 #include "MeshParser.h"
 #include "SegmentationFiles.h"
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -11,6 +12,7 @@
 #include <vtkDataArray.h>
 #include <vtkDiscreteFlyingEdges3D.h>
 #include <vtkErrorCode.h>
+#include <vtkImageConstantPad.h>
 #include <vtkImageData.h>
 #include <vtkMatrix4x4.h>
 #include <vtkNIFTIImageReader.h>
@@ -153,12 +155,30 @@ parser::Result parser::nifti(const std::string& filename) {
   auto grid = readVolume(filename, labels);
   std::vector<vtkSmartPointer<vtkDataSet>> parts;
   if (grid && grid->kind == VolumeKind::Labels) {
-    vtkNew<vtkTransform> toWorld;
-    toWorld->SetMatrix(grid->toWorld);
-    parts = labelSurfaces(grid->image, labels, labelsBeside(filename), toWorld, grid->labels);
-    if (parts.empty()) {
+    if (labels.empty()) {
       std::cerr << "NIfTI label map has no labeled voxels: " << filename << '\n';
       return {};
+    }
+    const auto styles = labelsBeside(filename);
+    vtkNew<vtkTransform> toWorld;
+    toWorld->SetMatrix(grid->toWorld);
+    // Flying edges needs at least two samples on every axis.
+    if (grid->image->GetDataDimension() == 3)
+      parts = labelSurfaces(grid->image, labels, styles, toWorld, grid->labels);
+    if (parts.empty()) {
+      // One label fills the grid, or the grid is one voxel thick. Adding a background border
+      // gives the labels a surface.
+      std::array<int, 6> extent{};
+      grid->image->GetExtent(extent.data());
+      for (size_t axis = 0; axis < 3; ++axis) {
+        --extent[2 * axis];
+        ++extent[2 * axis + 1];
+      }
+      vtkNew<vtkImageConstantPad> pad;
+      pad->SetInputData(grid->image);
+      pad->SetOutputWholeExtent(extent.data());
+      pad->Update();
+      parts = labelSurfaces(pad->GetOutput(), labels, styles, toWorld, grid->labels);
     }
   }
   return {std::move(parts), nullptr, std::move(grid)};
