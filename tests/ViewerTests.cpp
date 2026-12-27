@@ -529,6 +529,42 @@ private slots:
     QCOMPARE(scene.worldToVoxel({2.4, -3.0, 9.0}), (std::array<int, 3>{2, 0, 5}));
   }
 
+  // Where label maps overlap, hiding the top part uncovers the one beneath, outlined as if
+  // it were alone. The second map lies on another grid.
+  void hiddenPartUncoversOverlap() {
+    const LoadedVolume below = volume(VolumeKind::Labels, VTK_UNSIGNED_CHAR, {6, 6, 6}, {1.0});
+    LoadedVolume above = volume(VolumeKind::Labels, VTK_SHORT, {5, 6, 6}, {1.0});
+    above.firstPart = 1;
+    above.volume.toWorld->SetElement(0, 3, 1.0);
+    for (int z = 0; z < 6; ++z) {
+      for (int y = 1; y < 4; ++y) {
+        for (int x = 1; x < 4; ++x) {
+          below.volume.image->SetScalarComponentFromDouble(x, y, z, 0, 1.0);
+          above.volume.image->SetScalarComponentFromDouble(x, y, z, 0, 1.0);
+        }
+      }
+    }
+    VolumeScene scene({below, above}, {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}});
+    scene.setOutline(false);
+    const auto row = [&scene] {
+      vtkNew<vtkImageData> slice;
+      scene.labelSlice(2, 2, slice);
+      QString ids;
+      for (int x = 0; x < 6; ++x) {
+        ids += QString::number(static_cast<int>(slice->GetScalarComponentAsDouble(x, 2, 2, 0)));
+      }
+      return ids;
+    };
+    QCOMPARE(row(), QStringLiteral("012220"));
+    scene.setPartVisible(1, false);
+    QCOMPARE(row(), QStringLiteral("011100"));
+    scene.setOutline(true);
+    QCOMPARE(row(), QStringLiteral("010100"));
+    scene.setPartVisible(1, true);
+    scene.setPartVisible(0, false);
+    QCOMPARE(row(), QStringLiteral("002020"));
+  }
+
   // At about two pixels a voxel, a click still picks the voxel under the pointer.
   void sliceViewClickPicksVoxelUnderPointer() {
     VolumeScene scene({volume(VolumeKind::Intensity, VTK_FLOAT, {4, 200, 4}, {})}, {});

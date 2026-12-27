@@ -2,9 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <vtkDataArray.h>
-#include <vtkImageReslice.h>
 #include <vtkImageSliceMapper.h>
 #include <vtkPointData.h>
 
@@ -80,6 +78,33 @@ bool sameGrid(const Volume& a, const Volume& b) {
          std::equal(toWorld, toWorld + 16, b.toWorld->GetData(), close);
 }
 
+// Gives the slice's empty pixels the visible parts of one label map, whose values step by
+// across and down.
+template <typename T>
+void fillParts(const T* values,
+               vtkIdType across,
+               vtkIdType down,
+               size_t width,
+               const std::map<double, std::uint16_t>& ids,
+               const std::vector<bool>& visible,
+               std::vector<std::uint16_t>& parts) {
+  // Labels occupy long runs, so skipping repeats avoids most lookups.
+  T previous{};
+  std::uint16_t id = 0;
+  for (size_t at = 0; at < parts.size(); ++at) {
+    const T value = values[static_cast<vtkIdType>(at % width) * across +
+                           static_cast<vtkIdType>(at / width) * down];
+    if (value != previous) {
+      previous = value;
+      const auto found = ids.find(static_cast<double>(value));
+      id = found != ids.end() && visible[found->second - size_t{1}] ? found->second : 0;
+    }
+    if (parts[at] == 0) {
+      parts[at] = id;
+    }
+  }
+}
+
 } // namespace
 
 VolumeScene::VolumeScene(const std::vector<LoadedVolume>& volumes,
@@ -121,60 +146,41 @@ void VolumeScene::setLabels(const std::vector<LoadedVolume>& volumes,
                             const std::vector<std::array<double, 3>>& partColors) {
   partColors_ = partColors;
   partVisible_.assign(partColors.size(), true);
-  buildPartIds(volumes, referenceVolume(volumes));
+  buildLabelMaps(volumes, referenceVolume(volumes));
   labelTable_->SetNumberOfTableValues(static_cast<vtkIdType>(partColors_.size() + 1));
   labelTable_->SetTableRange(0.0, static_cast<double>(partColors_.size()));
   updateLabelTable();
 }
 
-void VolumeScene::buildPartIds(const std::vector<LoadedVolume>& volumes, const Volume& reference) {
-  partIds_.clear();
-  const size_t voxels =
-      static_cast<size_t>(dims_[0]) * static_cast<size_t>(dims_[1]) * static_cast<size_t>(dims_[2]);
+void VolumeScene::buildLabelMaps(const std::vector<LoadedVolume>& volumes,
+                                 const Volume& reference) {
+  labelMaps_.clear();
   for (const LoadedVolume& loaded : volumes) {
     const Volume& volume = loaded.volume;
     if (volume.kind != VolumeKind::Labels || volume.labels.empty() ||
         loaded.firstPart + volume.labels.size() >= 0xFFFF) {
       continue;
     }
-    std::map<double, std::uint16_t> ids;
+    LabelMap map;
+    map.image = volume.image;
     for (size_t i = 0; i < volume.labels.size(); ++i) {
-      ids[volume.labels[i]] = static_cast<std::uint16_t>(loaded.firstPart + i + 1);
+      map.ids[volume.labels[i]] = static_cast<std::uint16_t>(loaded.firstPart + i + 1);
     }
 
     // Label maps on another grid are sampled at the reference voxels' world positions.
-    vtkSmartPointer<vtkImageData> onGrid = volume.image;
     if (!sameGrid(volume, reference)) {
       vtkNew<vtkMatrix4x4> fromLabelWorld;
       vtkMatrix4x4::Invert(volume.toWorld, fromLabelWorld);
       vtkNew<vtkMatrix4x4> toLabel;
       vtkMatrix4x4::Multiply4x4(fromLabelWorld, toWorld_, toLabel);
-      vtkNew<vtkImageReslice> reslice;
-      reslice->SetInputData(volume.image);
-      reslice->SetResliceAxes(toLabel);
-      reslice->SetInterpolationModeToNearestNeighbor();
-      reslice->SetOutputExtent(0, dims_[0] - 1, 0, dims_[1] - 1, 0, dims_[2] - 1);
-      reslice->SetOutputSpacing(spacing_.data());
-      reslice->SetOutputOrigin(0.0, 0.0, 0.0);
-      reslice->Update();
-      onGrid = reslice->GetOutput();
+      map.reslice = vtkSmartPointer<vtkImageReslice>::New();
+      map.reslice->SetInputData(volume.image);
+      map.reslice->SetResliceAxes(toLabel);
+      map.reslice->SetInterpolationModeToNearestNeighbor();
+      map.reslice->SetOutputSpacing(spacing_.data());
+      map.reslice->SetOutputOrigin(0.0, 0.0, 0.0);
     }
-
-    vtkDataArray* scalars = onGrid->GetPointData()->GetScalars();
-    partIds_.resize(voxels);
-    double previous = 0.0;
-    std::uint16_t previousId = 0;
-    for (size_t i = 0; i < voxels; ++i) {
-      const double value = scalars->GetComponent(static_cast<vtkIdType>(i), 0);
-      if (value != previous) {
-        previous = value;
-        const auto found = ids.find(value);
-        previousId = found == ids.end() ? 0 : found->second;
-      }
-      if (previousId != 0) {
-        partIds_[i] = previousId;
-      }
-    }
+    labelMaps_.push_back(std::move(map));
   }
 }
 
@@ -247,32 +253,46 @@ void VolumeScene::labelSlice(int axis, int index, vtkImageData* out) const {
   std::array<int, 6> extent{0, dims_[0] - 1, 0, dims_[1] - 1, 0, dims_[2] - 1};
   extent[static_cast<size_t>(2 * axis)] = index;
   extent[static_cast<size_t>(2 * axis + 1)] = index;
+  const auto u = static_cast<size_t>(axis == 0 ? 1 : 0);
+  const auto v = static_cast<size_t>(axis == 2 ? 1 : 2);
+  const auto width = static_cast<size_t>(dims_[u]);
+  const auto height = static_cast<size_t>(dims_[v]);
+
+  // The last map is on top; the ones below fill what its visible parts leave empty.
+  std::vector<std::uint16_t> parts(width * height);
+  for (auto map = labelMaps_.rbegin(); map != labelMaps_.rend(); ++map) {
+    vtkImageData* image = map->image;
+    if (map->reslice) {
+      map->reslice->SetOutputExtent(extent.data());
+      map->reslice->UpdateWholeExtent();
+      image = map->reslice->GetOutput();
+    }
+    const vtkIdType* steps = image->GetIncrements();
+    const void* first = image->GetScalarPointer(extent[0], extent[2], extent[4]);
+    switch (image->GetScalarType()) {
+      vtkTemplateMacro(fillParts(static_cast<const VTK_TT*>(first),
+                                 steps[u],
+                                 steps[v],
+                                 width,
+                                 map->ids,
+                                 partVisible_,
+                                 parts));
+    }
+  }
+
   out->SetExtent(extent.data());
   out->SetSpacing(spacing_.data());
   out->AllocateScalars(VTK_UNSIGNED_SHORT, 1);
   auto* pixel = static_cast<std::uint16_t*>(out->GetScalarPointer());
-
-  const std::array<size_t, 3> stride{1,
-                                     static_cast<size_t>(dims_[0]),
-                                     static_cast<size_t>(dims_[0]) * static_cast<size_t>(dims_[1])};
-  const auto u = static_cast<size_t>(axis == 0 ? 1 : 0);
-  const auto v = static_cast<size_t>(axis == 2 ? 1 : 2);
-  // Whether the part ends at this voxel along an in-plane axis; the grid's border ends every part.
-  const auto onEdge = [&](const std::array<int, 3>& voxel, size_t at, size_t along) {
-    return voxel[along] == 0 || voxel[along] == dims_[along] - 1 ||
-           partIds_[at - stride[along]] != partIds_[at] ||
-           partIds_[at + stride[along]] != partIds_[at];
-  };
-  std::array<int, 3> voxel{};
-  for (voxel[2] = extent[4]; voxel[2] <= extent[5]; ++voxel[2]) {
-    for (voxel[1] = extent[2]; voxel[1] <= extent[3]; ++voxel[1]) {
-      for (voxel[0] = extent[0]; voxel[0] <= extent[1]; ++voxel[0]) {
-        const size_t at = static_cast<size_t>(voxel[0]) +
-                          static_cast<size_t>(voxel[1]) * stride[1] +
-                          static_cast<size_t>(voxel[2]) * stride[2];
-        const bool inside = outline_ && !onEdge(voxel, at, u) && !onEdge(voxel, at, v);
-        *pixel++ = inside ? 0 : partIds_[at];
-      }
+  for (size_t row = 0; row < height; ++row) {
+    for (size_t column = 0; column < width; ++column) {
+      const size_t at = row * width + column;
+      // Outlines keep the voxels where a part ends; the grid's border ends every part.
+      const bool inside = outline_ && column > 0 && column + 1 < width && row > 0 &&
+                          row + 1 < height && parts[at - 1] == parts[at] &&
+                          parts[at + 1] == parts[at] && parts[at - width] == parts[at] &&
+                          parts[at + width] == parts[at];
+      *pixel++ = inside ? 0 : parts[at];
     }
   }
   out->Modified();
