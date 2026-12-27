@@ -32,6 +32,7 @@
 - Hiding a label in Layers shows the labels it covers in the slice views.
 - A label map opens when one label fills it or when it is one voxel thick.
 - Layers distinguishes labels with the same name across files by showing the file name and, when needed, the folder.
+- Releasing **Ctrl** during a trackpad zoom in a slice view keeps zooming until the scroll ends instead of changing slice.
 - The Windows portable launcher passes only the requested arguments to vv and preserves the caller's working directory.
 
 # [3.1.0] - 2026-11-28

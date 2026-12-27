@@ -909,6 +909,20 @@ private slots:
     QCOMPARE(slice(), start + 3);
     sendGesture(view, Qt::SmartZoomNativeGesture, 0.0);
     QVERIFY(camera->GetParallelScale() < fit);
+    sendGesture(view, Qt::SmartZoomNativeGesture, 0.0);
+
+    // Ctrl zooms, also after the key is released. A new scroll decides again.
+    scroll(Qt::ScrollBegin, {0, 60}, Qt::ControlModifier);
+    const double zoomed = camera->GetParallelScale();
+    QVERIFY(zoomed < fit);
+    scroll(Qt::ScrollUpdate, {0, 60});
+    const double further = camera->GetParallelScale();
+    QVERIFY(further < zoomed);
+    scroll(Qt::ScrollMomentum, {0, 60});
+    QVERIFY(camera->GetParallelScale() < further);
+    QCOMPARE(slice(), start + 3);
+    scroll(Qt::ScrollBegin, {0, 60}, Qt::ShiftModifier);
+    QCOMPARE(slice(), start + 4);
   }
 
   // In a view wider than the volume and away from the window's corner.
