@@ -3,9 +3,11 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <vector>
 #include <vtkImageData.h>
 #include <vtkImageProperty.h>
+#include <vtkImageReslice.h>
 #include <vtkImageSlice.h>
 #include <vtkLookupTable.h>
 #include <vtkMatrix4x4.h>
@@ -66,9 +68,10 @@ public:
   void adjustWindowLevel(double windowDelta, double levelDelta);
 
   bool hasLabels() const {
-    return !partIds_.empty();
+    return !labelMaps_.empty();
   }
-  // Mesh parts (+1, 0 for none) in one slice, filled or as outlines one voxel wide.
+  // The topmost visible mesh part (+1, 0 for none) at each voxel of one slice, filled or as
+  // outlines one voxel wide. Later label maps are on top.
   // out gets the slice's single-plane extent on the reference grid. Requires hasLabels().
   void labelSlice(int axis, int index, vtkImageData* out) const;
   // Part id to color; hidden parts and id 0 are transparent. Modified whenever labelSlice
@@ -85,7 +88,14 @@ public:
   }
 
 private:
-  void buildPartIds(const std::vector<LoadedVolume>& volumes, const Volume& reference);
+  // Label values and the part ids they stand for.
+  struct LabelMap {
+    vtkSmartPointer<vtkImageData> image;
+    vtkSmartPointer<vtkImageReslice> reslice; // onto the reference grid; null when already on it
+    std::map<double, std::uint16_t> ids;
+  };
+
+  void buildLabelMaps(const std::vector<LoadedVolume>& volumes, const Volume& reference);
   void updateLabelTable();
 
   vtkSmartPointer<vtkImageData> intensity_;
@@ -98,7 +108,7 @@ private:
   vtkNew<vtkImageProperty> grayProperty_;
   double initialWindow_ = 1.0;
 
-  std::vector<std::uint16_t> partIds_; // reference grid, x fastest; empty without labels
+  std::vector<LabelMap> labelMaps_;
   std::vector<std::array<double, 3>> partColors_;
   std::vector<bool> partVisible_;
   bool outline_ = true;

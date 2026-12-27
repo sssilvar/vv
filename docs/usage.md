@@ -210,7 +210,7 @@ To add a label map to an open window, choose **Add segmentation…** in Layers. 
 
 A zoomed view follows the crosshair when another view moves it out of sight. Changing slice leaves the zoomed area in place. Pinch also zooms the 3-D view. Trackpad scrolling moves the image where the system reports it separately from a mouse wheel, as macOS and Wayland do; elsewhere it changes slice.
 
-**M** switches labels between outlines and translucent filled masks. Hiding a label in Layers also hides it in the slice views, and **R** resets their zoom and pan with the 3-D camera.
+**M** switches labels between outlines and translucent filled masks. Where label maps overlap, the last one is on top. Hiding a label in Layers also hides it in the slice views and uncovers the labels beneath it, and **R** resets their zoom and pan with the 3-D camera.
 
 ## Time series
 
