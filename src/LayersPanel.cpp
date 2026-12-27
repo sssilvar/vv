@@ -139,7 +139,8 @@ LayersPanel::LayersPanel(QWidget* parent)
           "QWidget#layersRow:hover { background: %1; }"
           "QLabel#layersName { color: %2; font-size: 12px; }"
           "QLabel#layersName[dimmed=\"true\"] { color: %3; }"
-          "QToolButton#layersShowAll { color: %4; padding: 1px 4px; border-radius: 6px; }"
+          "QToolButton#layersShowAll, QToolButton#layersAdd {"
+          "  color: %4; padding: 1px 4px; border-radius: 6px; }"
           "QToolButton#layersShowAll:disabled { color: %5; }")
           .arg(overlay::css(overlay::kHover),
                overlay::css(overlay::kText),
@@ -171,6 +172,19 @@ LayersPanel::LayersPanel(QWidget* parent)
   scroll_ = overlay::panelScrollArea(this, QStringLiteral("layersPanelScroll"));
   frame->addWidget(scroll_, 1);
 
+  footer_ = new QWidget(this);
+  auto* footer = new QHBoxLayout(footer_);
+  footer->setContentsMargins(kPadding - 10, 4, kPadding - 5, kPadding - 5);
+  auto* add = new QToolButton(footer_);
+  add->setObjectName("layersAdd");
+  add->setText(QStringLiteral("Add segmentation…"));
+  add->setToolTip(QStringLiteral("Show a NIfTI label map with what is open"));
+  add->setFocusPolicy(Qt::NoFocus);
+  footer->addWidget(add);
+  footer->addStretch(1);
+  frame->addWidget(footer_);
+
+  connect(add, &QToolButton::clicked, this, &LayersPanel::addRequested);
   connect(showAll_, &QToolButton::clicked, this, [this]() { apply(everything); });
   setFiles({});
 }
@@ -397,7 +411,9 @@ void LayersPanel::refresh() {
 QSize LayersPanel::sizeHint() const {
   // The style sheet sets the header's fonts.
   ensurePolished();
-  return {kWidth, header_->sizeHint().height() + scroll_->widget()->sizeHint().height() + 2};
+  return {kWidth,
+          header_->sizeHint().height() + scroll_->widget()->sizeHint().height() +
+              footer_->sizeHint().height() + 2};
 }
 
 QSize LayersPanel::fittedSize(int maxHeight) const {

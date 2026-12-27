@@ -4,6 +4,7 @@
 #include "TemporalSource.h"
 #include "mesh_utils.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <system_error>
@@ -174,11 +175,15 @@ void overlayGroups(LoadedMeshes& meshes) {
   MeshGroup merged;
   for (const MeshGroup& group : meshes.groups) {
     merged.name += (merged.name.empty() ? "" : " + ") + group.name;
-    for (const size_t part : group.partIndices) {
-      if (group.partIndices.size() > 1) {
-        meshes.partNames[part] = group.name + " · " + meshes.partNames[part];
-      }
-      merged.partIndices.push_back(part);
+    merged.partIndices.insert(
+        merged.partIndices.end(), group.partIndices.begin(), group.partIndices.end());
+  }
+  for (const size_t part : merged.partIndices) {
+    const std::string& file = meshes.names[part];
+    const std::string name = basenameOf(file);
+    if (std::count(meshes.names.begin(), meshes.names.end(), file) > 1 &&
+        meshes.partNames[part].rfind(name, 0) != 0) {
+      meshes.partNames[part].insert(0, name + " · ");
     }
   }
   meshes.groups = {std::move(merged)};

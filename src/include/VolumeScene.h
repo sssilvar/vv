@@ -25,6 +25,11 @@ public:
   VolumeScene(const std::vector<LoadedVolume>& volumes,
               const std::vector<std::array<double, 3>>& partColors);
 
+  // Replaces the label maps after some were appended to volumes and shows every part. The
+  // cursor and the gray window stay.
+  void setLabels(const std::vector<LoadedVolume>& volumes,
+                 const std::vector<std::array<double, 3>>& partColors);
+
   // Null without an intensity volume.
   vtkImageData* intensity() const {
     return intensity_;
@@ -66,14 +71,12 @@ public:
   // Mesh parts (+1, 0 for none) in one slice, filled or as outlines one voxel wide.
   // out gets the slice's single-plane extent on the reference grid. Requires hasLabels().
   void labelSlice(int axis, int index, vtkImageData* out) const;
-  // Part id to color; hidden parts and id 0 are transparent.
+  // Part id to color; hidden parts and id 0 are transparent. Modified whenever labelSlice
+  // may return something else.
   vtkLookupTable* labelTable() const {
     return labelTable_;
   }
   void setOutline(bool enabled); // filled masks are translucent
-  bool outline() const {
-    return outline_;
-  }
   void setPartVisible(size_t part, bool visible);
 
   // The cursor's three planes for the 3-D view; empty without an intensity volume.

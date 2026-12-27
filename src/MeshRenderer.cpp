@@ -657,9 +657,13 @@ std::optional<size_t> MeshRenderer::paneAt(double x, double y) const {
   return std::nullopt;
 }
 
+bool MeshRenderer::cameraTouched() const {
+  return camera_->GetMTime() != fittedCameraMTime_;
+}
+
 void MeshRenderer::refitCameraIfUntouched() {
   layout();
-  if (tiles_.empty() || camera_->GetMTime() != fittedCameraMTime_) {
+  if (tiles_.empty() || cameraTouched()) {
     return;
   }
   tiles_.front().renderer->ResetCamera(sceneBounds_);

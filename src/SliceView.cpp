@@ -57,6 +57,7 @@ SliceView::SliceView(VolumeScene& scene, SliceOrientation orientation, QWidget* 
       grayMapper_(vtkSmartPointer<vtkImageSliceMapper>::New()),
       labelMapper_(vtkSmartPointer<vtkImageSliceMapper>::New()),
       labelSlice_(vtkSmartPointer<vtkImageData>::New()),
+      labels_(vtkSmartPointer<vtkImageSlice>::New()),
       crosshairPoints_(vtkSmartPointer<vtkPoints>::New()) {
   setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_AcceptTouchEvents, false);
@@ -96,20 +97,17 @@ SliceView::SliceView(VolumeScene& scene, SliceOrientation orientation, QWidget* 
     gray->SetUserMatrix(scene.toWorld());
     stack->AddImage(gray);
   }
-  if (scene.hasLabels()) {
-    labelMapper_->SetInputData(labelSlice_);
-    labelMapper_->SetOrientation(axis_);
-    vtkNew<vtkImageProperty> labelProperty;
-    labelProperty->SetLookupTable(scene.labelTable());
-    labelProperty->UseLookupTableScalarRangeOn();
-    labelProperty->SetInterpolationTypeToNearest();
-    labelProperty->SetLayerNumber(1);
-    vtkNew<vtkImageSlice> labels;
-    labels->SetMapper(labelMapper_);
-    labels->SetProperty(labelProperty);
-    labels->SetUserMatrix(scene.toWorld());
-    stack->AddImage(labels);
-  }
+  labelMapper_->SetInputData(labelSlice_);
+  labelMapper_->SetOrientation(axis_);
+  vtkNew<vtkImageProperty> labelProperty;
+  labelProperty->SetLookupTable(scene.labelTable());
+  labelProperty->UseLookupTableScalarRangeOn();
+  labelProperty->SetInterpolationTypeToNearest();
+  labelProperty->SetLayerNumber(1);
+  labels_->SetMapper(labelMapper_);
+  labels_->SetProperty(labelProperty);
+  labels_->SetUserMatrix(scene.toWorld());
+  stack->AddImage(labels_);
   renderer_->AddViewProp(stack);
 
   vtkNew<vtkPolyData> lines;
@@ -155,8 +153,9 @@ void SliceView::refresh() {
 void SliceView::updateSlice() {
   const int index = scene_.cursor()[static_cast<size_t>(axis_)];
   grayMapper_->SetSliceNumber(index);
+  labels_->SetVisibility(scene_.hasLabels());
   if (scene_.hasLabels()) {
-    const std::array<int, 2> key{index, scene_.outline() ? 1 : 0};
+    const std::pair key{index, scene_.labelTable()->GetMTime()};
     if (labelSliceKey_ != key) {
       scene_.labelSlice(axis_, index, labelSlice_);
       labelSliceKey_ = key;

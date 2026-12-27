@@ -64,6 +64,7 @@
 #include <vtkLookupTable.h>
 #include <vtkMapper.h>
 #include <vtkMatrix4x4.h>
+#include <vtkNIFTIImageWriter.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
 #include <vtkPointData.h>
@@ -134,7 +135,7 @@ public:
     timeValues_ = {0.0, 0.5, 1.0};
   }
   bool readStepInto(int step, vtkDataSet* target) override {
-    if (!target || step < 0 || step >= steps()) {
+    if (!readable || !target || step < 0 || step >= steps()) {
       return false;
     }
     target->DeepCopy(source_);
@@ -164,6 +165,8 @@ public:
   void setActiveArrays(const std::vector<std::string>& names) override {
     active_ = names;
   }
+
+  bool readable = true;
 
 private:
   vtkSmartPointer<vtkPolyData> source_;
@@ -277,6 +280,24 @@ class ViewerTests : public QObject {
     image->GetPointData()->GetScalars()->Fill(0.0);
     return {
         {kind, image, vtkSmartPointer<vtkMatrix4x4>::New(), std::move(labels)}, "volume.nii", 0};
+  }
+
+  // A 6-voxel cube of zeros holding a smaller cube of ones.
+  static QString writeNifti(const QTemporaryDir& directory, const QString& name, int type) {
+    const LoadedVolume cube = volume(VolumeKind::Labels, type, {6, 6, 6}, {});
+    for (int z = 2; z < 4; ++z) {
+      for (int y = 2; y < 4; ++y) {
+        for (int x = 2; x < 4; ++x) {
+          cube.volume.image->SetScalarComponentFromDouble(x, y, z, 0, 1.0);
+        }
+      }
+    }
+    const QString path = directory.filePath(name);
+    vtkNew<vtkNIFTIImageWriter> writer;
+    writer->SetInputData(cube.volume.image);
+    writer->SetFileName(path.toUtf8().constData());
+    writer->Write();
+    return path;
   }
 
   QTemporaryDir configHome_;
@@ -487,6 +508,107 @@ private slots:
                                view.height() - 1 - static_cast<int>(std::lround(display[1]))));
       QCOMPARE(scene.cursor(), (std::array<int, 3>{2, y, 2}));
     }
+  }
+
+  // Added to a volume, a segmentation is drawn over it and the cursor stays.
+  void segmentationJoinsVolume() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = writeNifti(directory, "labels.nii", VTK_UNSIGNED_CHAR);
+    MeshLoadResult load;
+    load.ok = true;
+    load.volumes.push_back(volume(VolumeKind::Intensity, VTK_FLOAT, {6, 6, 6}, {}));
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    QVERIFY(view->layersAction_->isEnabled());
+    QVERIFY(!view->fillAction_->isEnabled());
+    const std::vector<SliceView*> slices = view->sliceViews_;
+    view->volumeScene_->setCursor({2, 3, 2});
+
+    view->addSegmentation(writeNifti(directory, "ct.nii", VTK_FLOAT));
+    QVERIFY(view->notice().text().contains("ct.nii"));
+    QVERIFY(view->load_.meshes.meshes.empty() && !view->volumeScene_->hasLabels());
+
+    for (size_t added = 1; added <= 2; ++added) {
+      view->addSegmentation(path);
+      QCOMPARE(view->load_.meshes.groups.size(), size_t{1});
+      QCOMPARE(view->renderer_.panes().front().meshes.size(), added);
+      vtkNew<vtkImageData> slice;
+      view->volumeScene_->labelSlice(2, 2, slice);
+      QCOMPARE(slice->GetScalarComponentAsDouble(2, 2, 2, 0), static_cast<double>(added));
+    }
+    QVERIFY(view->fillAction_->isEnabled());
+    QCOMPARE(view->sliceViews_, slices);
+    QCOMPARE(view->volumeScene_->cursor(), (std::array<int, 3>{2, 3, 2}));
+  }
+
+  // Added to meshes side by side, it opens slice views and gathers every file in one pane.
+  void segmentationJoinsMeshes() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = writeNifti(directory, "segmentation.nii", VTK_UNSIGNED_CHAR);
+    writeNifti(directory, "volume.nii", VTK_FLOAT);
+    auto load = testMeshes(2);
+    load.temporal = std::make_shared<TestTemporalSource>(load.meshes.meshes.front());
+    load.meshes.meshes.back()->GetPointData()->Initialize();
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    view->setActivePane(1);
+    view->showFrame(1);
+    const size_t fields = view->renderer_.fields().size();
+    QVERIFY(fields > 1 && view->linkAction_);
+
+    view->setWindowModified(true);
+    view->addSegmentation(path);
+    QCOMPARE(view->load_.meshes.meshes.size(), size_t{2});
+    view->setWindowModified(false);
+    view->addSegmentation(path);
+
+    QCOMPARE(view->renderer_.panes().size(), size_t{1});
+    QCOMPARE(view->renderer_.panes().front().meshes.size(), size_t{3});
+    QCOMPARE(view->sliceViews_.size(), size_t{3});
+    QVERIFY(view->volumeScene_->intensity());
+    QVERIFY(view->playbackBar_ && view->currentPlaybackStep_ == 1);
+    // Playback had dropped the fields it was not showing.
+    QCOMPARE(view->renderer_.fields().size(), fields);
+    QVERIFY(!view->linkAction_);
+    QCOMPARE(view->windowTitle(), QStringLiteral("mesh.vtp[*] - vv"));
+    QVERIFY(!view->brushAction_->isEnabled());
+  }
+
+  // Rebuilding the panes needs every field of the frame, so without it nothing changes.
+  void unreadableFrameKeepsTheView() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = writeNifti(directory, "labels.nii", VTK_UNSIGNED_CHAR);
+    auto load = testMeshes(2);
+    const auto source = std::make_shared<TestTemporalSource>(load.meshes.meshes.front());
+    load.temporal = source;
+    // Fields that only the time series could bring back.
+    load.meshes.meshes.back()->GetPointData()->Initialize();
+    vtkNew<CountingWindow> window;
+    auto view = viewer(window, std::move(load), {});
+    view->showFrame(1);
+    const size_t fields = view->renderer_.fields().size();
+    const PlaybackBar* bar = view->playbackBar_;
+    vtkDataSet* second = view->load_.meshes.meshes.back();
+
+    source->readable = false;
+    view->addSegmentation(path);
+    QVERIFY(view->notice().text().contains("mesh.vtp"));
+    view->setActivePane(1);
+    view->applyResult(testMeshes(1).meshes.meshes.front(), {}, "normals");
+    QCOMPARE(view->load_.meshes.meshes.size(), size_t{2});
+    QCOMPARE(view->load_.meshes.meshes.back().GetPointer(), second);
+    QCOMPARE(view->renderer_.panes().size(), size_t{2});
+    QCOMPARE(view->renderer_.fields().size(), fields);
+    QCOMPARE(view->playbackBar_, bar);
+    QVERIFY(!view->volumeScene_ && !view->isWindowModified());
+
+    source->readable = true;
+    view->addSegmentation(path);
+    QCOMPARE(view->renderer_.panes().front().meshes.size(), size_t{3});
+    QCOMPARE(view->renderer_.fields().size(), fields);
   }
 
   // Gray would hide a label's outline on a gray volume.

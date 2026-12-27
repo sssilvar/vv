@@ -48,6 +48,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSize>
@@ -664,19 +665,7 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
   resize(1300, 980);
   codeTextArrays(rawMeshPointers(load_.meshes.meshes));
 
-  const auto& meshes = load_.meshes.meshes;
-  partColors_.reserve(meshes.size());
-  for (size_t i = 0; i < meshes.size(); ++i) {
-    if (i < load_.meshes.partHasColors.size() && load_.meshes.partHasColors[i] &&
-        i < load_.meshes.partColors.size()) {
-      partColors_.push_back(load_.meshes.partColors[i]);
-    } else {
-      // The first color is gray, which would hide a label's outline on a gray volume.
-      partColors_.push_back(
-          generateDistinctColor(static_cast<int>(i + (load_.volumes.empty() ? 0 : 1))));
-    }
-  }
-
+  colorParts();
   buildViewport(renderWindow);
 
   qApp->installEventFilter(new VtkMouseFilter(
@@ -769,9 +758,32 @@ ViewerWindow::ViewerWindow(MeshLoadResult loadResult,
 
 ViewerWindow::~ViewerWindow() = default;
 
-QWidget* ViewerWindow::buildSliceViews(QWidget* parent) {
+void ViewerWindow::colorParts() {
+  const auto& meshes = load_.meshes;
+  for (size_t i = partColors_.size(); i < meshes.meshes.size(); ++i) {
+    if (i < meshes.partHasColors.size() && meshes.partHasColors[i] &&
+        i < meshes.partColors.size()) {
+      partColors_.push_back(meshes.partColors[i]);
+    } else {
+      // The first color is gray, which would hide a label's outline on a gray volume.
+      partColors_.push_back(
+          generateDistinctColor(static_cast<int>(i + (load_.volumes.empty() ? 0 : 1))));
+    }
+  }
+}
+
+void ViewerWindow::buildSliceViews() {
   volumeScene_ = std::make_unique<VolumeScene>(load_.volumes, partColors_);
-  auto* column = new QWidget(parent);
+  // The gaps between the views show the window behind them.
+  QWidget* central = vtkWidget_->parentWidget();
+  QPalette frame = central->palette();
+  frame.setColor(QPalette::Window, overlay::kPopupSurface);
+  central->setPalette(frame);
+  central->setAutoFillBackground(true);
+  auto* column = new QWidget(central);
+  auto* beside = static_cast<QHBoxLayout*>(central->layout());
+  beside->setSpacing(kSliceViewGap);
+  beside->addWidget(column, 2);
   auto* layout = new QVBoxLayout(column);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(kSliceViewGap);
@@ -782,18 +794,16 @@ QWidget* ViewerWindow::buildSliceViews(QWidget* parent) {
     layout->addWidget(view, 1);
     sliceViews_.push_back(view);
   }
-  if (volumeScene_->hasLabels()) {
-    auto* fill =
-        new QAction(lucideIcon(Lucide::Brush, kRailIconSize), QStringLiteral("Fill labels"), this);
-    fill->setCheckable(true);
-    fill->setShortcut(QKeySequence(Qt::Key_M));
-    addAction(fill);
-    connect(fill, &QAction::toggled, this, [this](bool filled) {
-      volumeScene_->setOutline(!filled);
-      refreshSliceViews();
-    });
-  }
-  return column;
+  fillAction_ =
+      new QAction(lucideIcon(Lucide::Brush, kRailIconSize), QStringLiteral("Fill labels"), this);
+  fillAction_->setCheckable(true);
+  fillAction_->setShortcut(QKeySequence(Qt::Key_M));
+  fillAction_->setEnabled(volumeScene_->hasLabels());
+  addAction(fillAction_);
+  connect(fillAction_, &QAction::toggled, this, [this](bool filled) {
+    volumeScene_->setOutline(!filled);
+    refreshSliceViews();
+  });
 }
 
 void ViewerWindow::refreshSliceViews() {
@@ -838,13 +848,7 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
   vtkWidget_->setAttribute(Qt::WA_AcceptTouchEvents, false);
   layout->addWidget(vtkWidget_, 3);
   if (!load_.volumes.empty()) {
-    // The gaps between the views show the window behind them.
-    QPalette frame = central->palette();
-    frame.setColor(QPalette::Window, overlay::kPopupSurface);
-    central->setPalette(frame);
-    central->setAutoFillBackground(true);
-    layout->setSpacing(kSliceViewGap);
-    layout->addWidget(buildSliceViews(central), 2);
+    buildSliceViews();
   }
   setCentralWidget(central);
 
@@ -861,6 +865,7 @@ void ViewerWindow::buildViewport(vtkGenericOpenGLRenderWindow* renderWindow) {
       layersPanel_, &LayersPanel::visibilityBatchChanged, this, &ViewerWindow::changeVisibility);
   QObject::connect(
       layersPanel_, &LayersPanel::expansionChanged, this, [this]() { layoutOverlays(); });
+  connect(layersPanel_, &LayersPanel::addRequested, this, &ViewerWindow::chooseSegmentation);
 
   // Opened from the rail's Color button; it edits colorField().
   colorPanel_ = new ColorPanel(vtkWidget_);
@@ -1897,15 +1902,19 @@ vtkSmartPointer<vtkDataSet> ViewerWindow::extensionInput() {
   if (!mesh || !playbackBar_ || mesh != load_.meshes.meshes[load_.temporalMesh])
     return mesh;
 
-  // Playback only streams visible fields. Read the whole frame without changing the view.
   playOrPause(false);
+  return readWholeFrame();
+}
+
+vtkSmartPointer<vtkDataSet> ViewerWindow::readWholeFrame() {
+  vtkDataSet* mesh = load_.meshes.meshes[load_.temporalMesh];
+  auto frame = vtkSmartPointer<vtkDataSet>::Take(mesh->NewInstance());
+  frame->CopyStructure(mesh);
   std::vector<std::string> names;
   for (size_t field : temporalFields_)
     names.push_back(renderer_.fields()[field].field.name);
   for (const auto& field : vectorFields_)
     names.push_back(field.name);
-  auto frame = vtkSmartPointer<vtkDataSet>::Take(mesh->NewInstance());
-  frame->CopyStructure(mesh);
   temporal_->setActiveArrays(names);
   const bool ok = temporal_->readStepInto(currentPlaybackStep_, frame);
   temporal_->setActiveArrays(streamed_);
@@ -1916,6 +1925,91 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
   const size_t index = renderer_.panes()[activePane_].meshes.front();
   if (resultMesh_ && *resultMesh_ != index && isWindowModified() && !saveMesh(SaveMode::InPlace))
     return;
+
+  // A transform consumes one frame. Playback must never overwrite its result.
+  if (temporal_ && index == load_.temporalMesh) {
+    temporal_.reset();
+    load_.temporal.reset();
+    vtkWidget_->setMinimumSize(0, 0);
+  }
+  if (!clearPanes())
+    return;
+
+  resultMesh_ = index;
+  auto& files = load_.meshes;
+  files.meshes[index] = mesh;
+  codeTextArrays(rawMeshPointers(files.meshes));
+  files.names[index] = (name + ".vtk").toStdString();
+  files.groups[activePane_].name = files.names[index];
+  files.partNames[index] = files.names[index];
+  setWindowFilePath({});
+  setupWindowTitle();
+  setWindowModified(true);
+  save_->setText("Save result");
+  saveAs_->setText("Save result as…");
+  rebuildPanes(field);
+}
+
+void ViewerWindow::chooseSegmentation() {
+  const std::string& opened =
+      load_.volumes.empty() ? load_.meshes.names.front() : load_.volumes.front().path;
+  const QString path = QFileDialog::getOpenFileName(this,
+                                                    QStringLiteral("Add segmentation"),
+                                                    QFileInfo(overlay::fromView(opened)).path(),
+                                                    QStringLiteral("NIfTI (*.nii *.nii.gz)"));
+  if (!path.isEmpty())
+    addSegmentation(path);
+}
+
+void ViewerWindow::addSegmentation(const QString& path) {
+  if (isWindowModified()) {
+    notice_->post(QStringLiteral("Save your changes before adding a segmentation"),
+                  NoticeKind::Error,
+                  QStringLiteral("Save"),
+                  [this]() { saveMesh(SaveMode::InPlace); });
+    return;
+  }
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  const auto restoreCursor = qScopeGuard(&QApplication::restoreOverrideCursor);
+  const std::string file = path.toStdString();
+  auto parsed = parser::nifti(file);
+  if (!parsed.volume || parsed.volume->kind != VolumeKind::Labels) {
+    notice_->post(QFileInfo(path).fileName() + QStringLiteral(" is not a segmentation"),
+                  NoticeKind::Error);
+    return;
+  }
+
+  if (!clearPanes())
+    return;
+  appendFile(load_, file, std::move(parsed));
+  if (!volumeScene_)
+    addCompanionVolume(load_);
+  overlayGroups(load_.meshes);
+  setupWindowTitle();
+  activePane_ = 0;
+  colorParts();
+  if (volumeScene_) {
+    volumeScene_->setLabels(load_.volumes, partColors_);
+    fillAction_->setEnabled(volumeScene_->hasLabels());
+  } else {
+    buildSliceViews();
+  }
+  rebuildPanes({});
+  refreshSliceViews();
+}
+
+bool ViewerWindow::clearPanes() {
+  // The panes to come list the fields they find on the mesh.
+  vtkSmartPointer<vtkDataSet> frame;
+  if (playbackBar_ && temporal_) {
+    frame = readWholeFrame();
+    if (!frame) {
+      const QFileInfo file(overlay::fromView(load_.meshes.names[load_.temporalMesh]));
+      notice_->post(QStringLiteral("Could not read the current frame of ") + file.fileName(),
+                    NoticeKind::Error);
+      return false;
+    }
+  }
 
   endStroke();
   selection_.reset();
@@ -1937,45 +2031,45 @@ void ViewerWindow::applyResult(vtkDataSet* mesh, const ScalarField& field, const
   qDeleteAll(legends_);
   legends_.clear();
 
-  // A transform consumes one frame. Playback must never overwrite its result.
-  if (playbackBar_) {
-    delete playbackBar_;
-    playbackBar_ = nullptr;
-    playTimer_ = traceTimer_ = nullptr;
-    temporalFields_.clear();
-    sampledFields_.clear();
-    streamed_.clear();
-    if (index == load_.temporalMesh) {
-      temporal_.reset();
-      load_.temporal.reset();
-      brushAction_->setEnabled(paintable());
-      brushAction_->setToolTip(railToolTip(brushAction_));
-      vtkWidget_->setMinimumSize(0, 0);
-    }
-  }
+  if (frame)
+    load_.meshes.meshes[load_.temporalMesh]->ShallowCopy(frame);
+  delete playbackBar_;
+  playbackBar_ = nullptr;
+  playTimer_ = traceTimer_ = nullptr;
+  temporalFields_.clear();
+  sampledFields_.clear();
+  streamed_.clear();
+  return true;
+}
 
-  resultMesh_ = index;
-  auto& files = load_.meshes;
-  files.meshes[index] = mesh;
-  codeTextArrays(rawMeshPointers(files.meshes));
-  files.names[index] = (name + ".vtk").toStdString();
-  files.groups[activePane_].name = files.names[index];
-  files.partNames[index] = files.names[index];
-  setWindowFilePath({});
-  setupWindowTitle();
-  setWindowModified(true);
-  save_->setText("Save result");
-  saveAs_->setText("Save result as…");
-
-  vtkSmartPointer<vtkCamera> camera = renderer_.getRenderer()->GetActiveCamera();
+void ViewerWindow::rebuildPanes(const ScalarField& field) {
+  vtkSmartPointer<vtkCamera> camera =
+      renderer_.cameraTouched() ? renderer_.getRenderer()->GetActiveCamera() : nullptr;
   setupPanes(field);
   syncLayoutMetrics();
-  renderer_.getRenderer()->GetActiveCamera()->DeepCopy(camera);
-  if (linkAction_)
+  if (camera)
+    renderer_.getRenderer()->GetActiveCamera()->DeepCopy(camera);
+  if (paneUi_.size() < 2) {
+    delete linkAction_;
+    linkAction_ = nullptr;
+  } else if (linkAction_) {
     linkAction_->setChecked(renderer_.fieldsLinked());
+  }
   syncVectors();
+  syncPaintable();
   syncBrush();
+  showFrame(currentPlaybackStep_);
+  restartTrace();
   vtkWidget_->setFocus();
+}
+
+void ViewerWindow::syncPaintable() {
+  const bool enabled = paintable();
+  brushAction_->setEnabled(enabled);
+  brushAction_->setToolTip(enabled ? railToolTip(brushAction_)
+                           : playbackBar_
+                               ? QStringLiteral("Annotation is unavailable during playback")
+                               : QStringLiteral("Annotation needs a single file"));
 }
 
 bool ViewerWindow::saveMesh(SaveMode mode) {
@@ -2694,10 +2788,6 @@ void ViewerWindow::buildRail() {
 
   layersAction_ = addTool(Lucide::Layers, QStringLiteral("Layers"), QKeySequence());
   layersAction_->setCheckable(true);
-  if (load_.meshes.groups.empty()) {
-    layersAction_->setEnabled(false);
-    layersAction_->setToolTip(QStringLiteral("Layers: no parts to show"));
-  }
   QObject::connect(layersAction_, &QAction::toggled, this, [this](bool open) {
     layersPanel_->setVisible(open);
     layoutOverlays();
@@ -2765,11 +2855,7 @@ void ViewerWindow::buildRail() {
 
   brushAction_ = addTool(Lucide::Brush, QStringLiteral("Annotate"), QKeySequence(Qt::Key_B));
   brushAction_->setCheckable(true);
-  brushAction_->setEnabled(paintable());
-  if (!paintable())
-    brushAction_->setToolTip(playbackBar_
-                                 ? QStringLiteral("Annotation is unavailable during playback")
-                                 : QStringLiteral("Annotation needs a single file"));
+  syncPaintable();
   connect(brushAction_, &QAction::triggered, this, &ViewerWindow::toggleBrush);
   const auto shortcut = [this](const QKeySequence& key, auto handler) {
     auto* action = new QAction(this);
