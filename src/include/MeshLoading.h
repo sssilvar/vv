@@ -56,7 +56,7 @@ void appendFile(MeshLoadResult& result, const std::string& filename, parser::Res
 // Without an intensity volume, adds the one found beside the first segmentation that has one.
 void addCompanionVolume(MeshLoadResult& result);
 
-// Merges every file into one group so they share a view. Parts of a multipart file
-// keep their file name as a prefix to stay distinguishable. Files appended to a merged
-// result join its group in another call.
+// Merges every file into one group so they share a view. Parts of a multipart file, and
+// parts named the same in several files, get their file name as a prefix, including
+// folders when needed. Files appended to a merged result join its group in another call.
 void overlayGroups(LoadedMeshes& meshes);

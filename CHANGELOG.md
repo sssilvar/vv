@@ -31,6 +31,7 @@
 - vv rejects NIfTI files that end early instead of showing whatever stands in for the missing voxels.
 - Hiding a label in Layers shows the labels it covers in the slice views.
 - A label map opens when one label fills it or when it is one voxel thick.
+- Layers distinguishes labels with the same name across files by showing the file name and, when needed, the folder.
 - The Windows portable launcher passes only the requested arguments to vv and preserves the caller's working directory.
 
 # [3.1.0] - 2026-11-28
