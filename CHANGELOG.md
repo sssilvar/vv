@@ -11,6 +11,7 @@
 - Choose fields to compare with **F**. Check up to 16 fields, show matching fields from a search or rearrange tiles by dragging their legends. **T** and `--explode` open the paged grid.
 - Use **Add label** in the legend to enter a value and an optional name. Rename, renumber, merge and reorder labels there. Saving preserves names, order and unused labels.
 - Point and cell text arrays with up to 20 distinct nonempty strings open as labels and save as text.
+- Opening `segmentation.nii.gz` also opens `volume.nii.gz` beside it. Label names and colors come from a CSV file with the label map's name.
 
 ### Changed
 

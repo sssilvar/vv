@@ -1,5 +1,6 @@
 #include "MeshLoading.h"
 
+#include "SegmentationFiles.h"
 #include "TemporalSource.h"
 #include "mesh_utils.h"
 
@@ -101,55 +102,69 @@ MeshLoadResult loadMeshes(const std::vector<std::string>& meshfiles, MeshReader*
       result.error = "No suitable parser found for file: " + filename;
       return result;
     }
-    const auto& parsedMeshes = parsed->parts;
-    if (parsedMeshes.empty() && !parsed->volume) {
+    if (parsed->parts.empty() && !parsed->volume) {
       result.exitCode = 3;
       if (result.error.empty())
         result.error = "Failed to parse mesh: " + filename;
       return result;
     }
-
-    const size_t firstPart = result.meshes.meshes.size();
-    if (parsed->volume) {
-      result.volumes.push_back({std::move(*parsed->volume), basenameOf(filename), firstPart});
-    }
-    if (parsedMeshes.empty()) {
-      continue; // a volume without surfaces shows only in the slice views
-    }
-    if (!result.temporal && parsed->temporal && parsed->temporal->playable()) {
-      result.temporal = std::move(parsed->temporal);
-      result.temporalMesh = firstPart;
-    }
-
-    MeshGroup group;
-    group.name = basenameOf(filename);
-
-    for (size_t partIndex = 0; partIndex < parsedMeshes.size(); ++partIndex) {
-      const auto& mesh = parsedMeshes[partIndex];
-      const size_t globalIndex = result.meshes.meshes.size();
-      result.meshes.meshes.push_back(mesh);
-      result.meshes.names.push_back(filename);
-      const std::string parsedPartName = partNameFromMesh(mesh);
-      if (!parsedPartName.empty()) {
-        result.meshes.partNames.push_back(parsedPartName);
-      } else if (parsedMeshes.size() == 1) {
-        result.meshes.partNames.push_back(group.name);
-      } else {
-        result.meshes.partNames.push_back("Part " + std::to_string(partIndex + 1));
-      }
-
-      std::array<double, 3> parsedColor = {0.0, 0.0, 0.0};
-      const bool hasColor = partColorFromMesh(mesh, parsedColor);
-      result.meshes.partColors.push_back(parsedColor);
-      result.meshes.partHasColors.push_back(hasColor);
-      group.partIndices.push_back(globalIndex);
-    }
-
-    result.meshes.groups.push_back(std::move(group));
+    appendFile(result, filename, std::move(*parsed));
   }
 
   result.ok = true;
   return result;
+}
+
+void appendFile(MeshLoadResult& result, const std::string& filename, parser::Result parsed) {
+  const size_t firstPart = result.meshes.meshes.size();
+  MeshGroup group;
+  group.name = basenameOf(filename);
+  if (parsed.volume) {
+    result.volumes.push_back({std::move(*parsed.volume), filename, firstPart});
+  }
+  if (parsed.parts.empty()) {
+    return; // a volume without surfaces shows only in the slice views
+  }
+  if (!result.temporal && parsed.temporal && parsed.temporal->playable()) {
+    result.temporal = std::move(parsed.temporal);
+    result.temporalMesh = firstPart;
+  }
+
+  for (size_t partIndex = 0; partIndex < parsed.parts.size(); ++partIndex) {
+    const auto& mesh = parsed.parts[partIndex];
+    result.meshes.meshes.push_back(mesh);
+    result.meshes.names.push_back(filename);
+    const std::string parsedPartName = partNameFromMesh(mesh);
+    if (!parsedPartName.empty()) {
+      result.meshes.partNames.push_back(parsedPartName);
+    } else if (parsed.parts.size() == 1) {
+      result.meshes.partNames.push_back(group.name);
+    } else {
+      result.meshes.partNames.push_back("Part " + std::to_string(partIndex + 1));
+    }
+
+    std::array<double, 3> parsedColor = {0.0, 0.0, 0.0};
+    const bool hasColor = partColorFromMesh(mesh, parsedColor);
+    result.meshes.partColors.push_back(parsedColor);
+    result.meshes.partHasColors.push_back(hasColor);
+    group.partIndices.push_back(firstPart + partIndex);
+  }
+
+  result.meshes.groups.push_back(std::move(group));
+}
+
+void addCompanionVolume(MeshLoadResult& result) {
+  std::string path;
+  for (const LoadedVolume& loaded : result.volumes) {
+    if (loaded.volume.kind == VolumeKind::Intensity)
+      return;
+    if (path.empty())
+      path = volumeBeside(loaded.path);
+  }
+  if (path.empty())
+    return;
+  if (auto volume = parser::niftiIntensity(path))
+    appendFile(result, path, {{}, nullptr, std::move(volume)});
 }
 
 void overlayGroups(LoadedMeshes& meshes) {

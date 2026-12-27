@@ -183,6 +183,7 @@ int main(int argc, char* argv[]) try {
     std::cerr << loadResult.error << '\n';
     return loadResult.exitCode;
   }
+  addCompanionVolume(loadResult);
   // The slice views share one 3-D view, which shows every file.
   if (args.overlay || !loadResult.volumes.empty()) {
     overlayGroups(loadResult.meshes);

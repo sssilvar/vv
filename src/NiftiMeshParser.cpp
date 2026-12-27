@@ -1,7 +1,10 @@
 #include "MeshParser.h"
+#include "SegmentationFiles.h"
 
 #include <cmath>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -66,10 +69,12 @@ vtkMatrix4x4* worldMatrix(vtkNIFTIImageReader* reader) {
   return nullptr;
 }
 
-std::vector<vtkSmartPointer<vtkDataSet>> labelSurfaces(vtkImageData* image,
-                                                       const std::set<double>& labels,
-                                                       vtkTransform* toWorld,
-                                                       std::vector<double>& partLabels) {
+std::vector<vtkSmartPointer<vtkDataSet>>
+labelSurfaces(vtkImageData* image,
+              const std::set<double>& labels,
+              const std::map<long long, LabelStyle>& styles,
+              vtkTransform* toWorld,
+              std::vector<double>& partLabels) {
   std::vector<vtkSmartPointer<vtkDataSet>> parts;
   vtkNew<vtkDiscreteFlyingEdges3D> surfaces;
   surfaces->SetInputData(image);
@@ -87,16 +92,23 @@ std::vector<vtkSmartPointer<vtkDataSet>> labelSurfaces(vtkImageData* image,
       continue;
     auto part = vtkSmartPointer<vtkPolyData>::New();
     part->ShallowCopy(transform->GetPolyDataOutput());
-    parser::setPartName(part, "Label " + std::to_string(static_cast<long long>(label)));
+    const auto value = static_cast<long long>(label);
+    const auto style = styles.find(value);
+    const bool named = style != styles.end() && !style->second.name.empty();
+    parser::setPartName(part, named ? style->second.name : "Label " + std::to_string(value));
+    if (style != styles.end() && style->second.color) {
+      const auto& [red, green, blue] = *style->second.color;
+      parser::setPartColor(part, red, green, blue);
+    }
     parts.emplace_back(part);
     partLabels.push_back(label);
   }
   return parts;
 }
 
-} // namespace
-
-parser::Result parser::nifti(const std::string& filename) {
+// The file's grid without surfaces. A label map also gets its nonzero labels; empty when the
+// file failed to load.
+std::optional<Volume> readVolume(const std::string& filename, std::set<double>& labels) {
   vtkNew<vtkNIFTIImageReader> reader;
   if (!reader->CanReadFile(filename.c_str())) {
     std::cerr << "Not a NIfTI file: " << filename << '\n';
@@ -122,21 +134,35 @@ parser::Result parser::nifti(const std::string& filename) {
   grid.toWorld = vtkSmartPointer<vtkMatrix4x4>::New();
   if (vtkMatrix4x4* matrix = worldMatrix(reader))
     grid.toWorld->DeepCopy(matrix);
-  vtkNew<vtkTransform> toWorld;
-  toWorld->SetMatrix(grid.toWorld);
 
   const double slope = reader->GetRescaleSlope();
-  std::set<double> labels;
-  const bool labelMap = isIntegerType(scalars->GetDataType()) && (slope == 0.0 || slope == 1.0) &&
-                        reader->GetRescaleIntercept() == 0.0 && collectLabels(scalars, labels);
-  std::vector<vtkSmartPointer<vtkDataSet>> parts;
-  if (labelMap) {
+  if (isIntegerType(scalars->GetDataType()) && (slope == 0.0 || slope == 1.0) &&
+      reader->GetRescaleIntercept() == 0.0 && collectLabels(scalars, labels)) {
     grid.kind = VolumeKind::Labels;
-    parts = labelSurfaces(image, labels, toWorld, grid.labels);
+  }
+  return grid;
+}
+
+} // namespace
+
+parser::Result parser::nifti(const std::string& filename) {
+  std::set<double> labels;
+  auto grid = readVolume(filename, labels);
+  std::vector<vtkSmartPointer<vtkDataSet>> parts;
+  if (grid && grid->kind == VolumeKind::Labels) {
+    vtkNew<vtkTransform> toWorld;
+    toWorld->SetMatrix(grid->toWorld);
+    parts = labelSurfaces(grid->image, labels, labelsBeside(filename), toWorld, grid->labels);
     if (parts.empty()) {
       std::cerr << "NIfTI label map has no labeled voxels: " << filename << '\n';
       return {};
     }
   }
   return {std::move(parts), nullptr, std::move(grid)};
+}
+
+std::optional<Volume> parser::niftiIntensity(const std::string& filename) {
+  std::set<double> labels;
+  auto grid = readVolume(filename, labels);
+  return grid && grid->kind == VolumeKind::Intensity ? std::move(grid) : std::nullopt;
 }

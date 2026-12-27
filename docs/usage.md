@@ -181,6 +181,16 @@ Opening a NIfTI file adds axial, coronal and sagittal slice views beside the 3-D
 
 The first intensity volume is shown in grayscale; further intensity volumes are ignored. Label maps are drawn over it in their surfaces' colors, resampled onto its voxel grid when theirs differs. Without an intensity volume, the first label map's grid is used on black. Parts open in saturated colors there, so they stand out from the gray volume. Views follow the radiological convention for RAS world coordinates, with patient left on screen right, so a file whose header mislabels its orientation shows flipped.
 
+Opening `segmentation.nii.gz` or `segmentation.nii` without an intensity volume also opens `volume.nii.gz`, or else `volume.nii`, from the same directory. Text around the word carries over, so `p1_segmentation.nii` pairs with `p1_volume.nii`.
+
+A CSV file with the label map's name, such as `segmentation.csv` for `segmentation.nii.gz`, names and colors its labels. Its header names the columns: `label` holds the voxel value, and `name` and the `red`, `green` and `blue` components from 0 to 255 are optional. Other columns are ignored.
+
+```csv
+label,name,red,green,blue
+1,Left atrium,230,60,60
+2,Aorta,,,
+```
+
 | Input in a slice view              | Action                                                  |
 | ---------------------------------- | ------------------------------------------------------- |
 | Left click or drag                 | Move the crosshair; the other views follow.             |
