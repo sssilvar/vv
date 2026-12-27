@@ -23,6 +23,7 @@
 
 ### Fixed
 
+- Labels opened with a volume no longer start with gray, which hid their outlines in the slice views.
 - The Windows portable launcher passes only the requested arguments to vv and preserves the caller's working directory.
 
 # [3.1.0] - 2026-11-28

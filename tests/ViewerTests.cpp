@@ -489,6 +489,17 @@ private slots:
     }
   }
 
+  // Gray would hide a label's outline on a gray volume.
+  void partsOverVolumeAreNotGray() {
+    vtkNew<CountingWindow> window;
+    MeshLoadResult load = testMeshes(1);
+    load.volumes.push_back(volume(VolumeKind::Intensity, VTK_FLOAT, {4, 4, 4}, {}));
+    auto view = viewer(window, std::move(load), {});
+    const auto& rgb = view->partColors_.front();
+    QVERIFY(*std::max_element(rgb.begin(), rgb.end()) - *std::min_element(rgb.begin(), rgb.end()) >
+            0.5);
+  }
+
   // A focused slice view keeps the viewer's own keys.
   void sliceViewKeepsViewerKeys() {
     vtkNew<CountingWindow> window;
