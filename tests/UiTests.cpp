@@ -1667,6 +1667,16 @@ private slots:
     QVERIFY(!showAll->isEnabled());
   }
 
+  // Also with nothing to list, as for a volume alone.
+  void layersAddRequestsAFile() {
+    LayersPanel panel;
+    auto* add = panel.findChild<QToolButton*>(QStringLiteral("layersAdd"));
+    QVERIFY(add);
+    QSignalSpy requested(&panel, &LayersPanel::addRequested);
+    QTest::mouseClick(add, Qt::LeftButton);
+    QCOMPARE(requested.count(), 1);
+  }
+
   void layersCollapseHidesParts() {
     LayersPanel panel;
     showLayers(panel);

@@ -83,7 +83,7 @@ Point-data fields interpolate across triangles; cell-data fields stay flat per c
 
 ### Continuous fields
 
-Open **Color** to choose the colormap of the active pane's field, reverse it or adjust its range. Choices are grouped as sequential (rainbow, viridis, magma, inferno, plasma, cividis, turbo), diverging (coolwarm, RdBu) and cyclic (hue wheel, twilight). Rainbow is the default; names containing `phase` start on the hue wheel. Each field keeps its choice until vv exits.
+Open **Color** to choose the colormap of the active pane's field, reverse it or adjust its range. Choices are grouped as sequential (rainbow, viridis, magma, inferno, plasma, cividis, turbo), diverging (coolwarm, RdBu) and cyclic (hue wheel, twilight). Rainbow is the default; names containing `phase` start on the hue wheel. Each field keeps its choice until vv exits, you [add a segmentation](#volumes-and-slice-views) or you show an extension result.
 
 Drag a handle on the legend or the Color panel's histogram to change the clip window. Double-click a legend bound, or edit Min/Max in Color, for a numeric value. **Use data range** resets the window. **Outside range** selects endpoint colors (Clamp) or gray for values beyond it. These settings are retained per field, also while another field shows.
 
@@ -99,7 +99,7 @@ Every legend edits its field in place: click a continuous legend's gradient or r
 
 The Color panel, legend's Palette menu and command palette also offer Tab10, Tab20, Okabe-Ito (colorblind-safe), Set2, Paired and Dark2. A whole-number category takes the palette entry at its value, so it keeps its color in a file missing another category; other categories take entries in order. The entries continue past the palette with lighter, then darker variants.
 
-Click a legend swatch to recolor a category. While annotating, right-click the label and choose **Change color…**. You can enter a hex color or restore the palette color. Editing a finite category creates **Custom**, which overlays your choices on the current palette. Switching palettes retains Custom. Editing another category starts a new Custom over the palette then shown. Choices last until vv exits and apply wherever the field shows.
+Click a legend swatch to recolor a category. While annotating, right-click the label and choose **Change color…**. You can enter a hex color or restore the palette color. Editing a finite category creates **Custom**, which overlays your choices on the current palette. Switching palettes retains Custom. Editing another category starts a new Custom over the palette then shown. Choices apply wherever the field shows and last as long as those for [continuous fields](#continuous-fields).
 
 Categorical fields containing NaNs also show a **NaN / No value** swatch in the legend and Color panel. Edit or reset it with the same color menu. Its color is independent of the finite categories and stays unchanged when switching palettes.
 
@@ -124,7 +124,7 @@ Only one of Layers, Color and Style opens at a time. Clicking outside the panel 
 
 ### Layers and styles
 
-Layers groups each file's parts beneath a chevron. Click an eye to toggle visibility; Alt-click (Option-click on macOS) to isolate that file or part, then repeat to show everything. The context menu also offers **Show only this** and **Show all**.
+Layers groups each file's parts beneath a chevron. Click an eye to toggle visibility; Alt-click (Option-click on macOS) to isolate that file or part, then repeat to show everything. The context menu also offers **Show only this** and **Show all**. **Add segmentation…** opens a [label map](#volumes-and-slice-views) over what is open.
 
 Style applies to every panel and persists across fields and playback. X-ray blends translucent surfaces in their field or part colors, with an Opacity slider. Glass shows a smooth shell with a bright rim, glossy highlights and open-border outlines; Density controls opacity away from the rim. Each style retains its slider value. Toggling X-ray or Glass again restores the previous opaque style.
 
@@ -190,6 +190,8 @@ label,name,red,green,blue
 1,Left atrium,230,60,60
 2,Aorta,,,
 ```
+
+To add a label map to an open window, choose **Add segmentation…** in Layers. vv finds its CSV file the same way and shows every open file in one view. Without slice views open, it also looks for the volume. Save unsaved labels or extension results first. Adding a label map shows every part again and returns fields to their default colors and ranges. The crosshair and gray window stay. If vv can no longer read the current frame of a time series, it says so and changes nothing.
 
 | Input in a slice view              | Action                                                  |
 | ---------------------------------- | ------------------------------------------------------- |

@@ -57,5 +57,6 @@ void appendFile(MeshLoadResult& result, const std::string& filename, parser::Res
 void addCompanionVolume(MeshLoadResult& result);
 
 // Merges every file into one group so they share a view. Parts of a multipart file
-// keep their file name as a prefix to stay distinguishable.
+// keep their file name as a prefix to stay distinguishable. Files appended to a merged
+// result join its group in another call.
 void overlayGroups(LoadedMeshes& meshes);

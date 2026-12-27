@@ -83,8 +83,7 @@ bool sameGrid(const Volume& a, const Volume& b) {
 } // namespace
 
 VolumeScene::VolumeScene(const std::vector<LoadedVolume>& volumes,
-                         const std::vector<std::array<double, 3>>& partColors)
-    : partColors_(partColors), partVisible_(partColors.size(), true) {
+                         const std::vector<std::array<double, 3>>& partColors) {
   const Volume& reference = referenceVolume(volumes);
   toWorld_->DeepCopy(reference.toWorld);
   vtkMatrix4x4::Invert(toWorld_, fromWorld_);
@@ -115,13 +114,21 @@ VolumeScene::VolumeScene(const std::vector<LoadedVolume>& volumes,
     }
   }
 
-  buildPartIds(volumes, reference);
+  setLabels(volumes, partColors);
+}
+
+void VolumeScene::setLabels(const std::vector<LoadedVolume>& volumes,
+                            const std::vector<std::array<double, 3>>& partColors) {
+  partColors_ = partColors;
+  partVisible_.assign(partColors.size(), true);
+  buildPartIds(volumes, referenceVolume(volumes));
   labelTable_->SetNumberOfTableValues(static_cast<vtkIdType>(partColors_.size() + 1));
   labelTable_->SetTableRange(0.0, static_cast<double>(partColors_.size()));
   updateLabelTable();
 }
 
 void VolumeScene::buildPartIds(const std::vector<LoadedVolume>& volumes, const Volume& reference) {
+  partIds_.clear();
   const size_t voxels =
       static_cast<size_t>(dims_[0]) * static_cast<size_t>(dims_[1]) * static_cast<size_t>(dims_[2]);
   for (const LoadedVolume& loaded : volumes) {

@@ -4,7 +4,7 @@
 #include <QPoint>
 #include <QVTKOpenGLNativeWidget.h>
 #include <array>
-#include <optional>
+#include <utility>
 #include <vtkSmartPointer.h>
 
 class QLabel;
@@ -55,7 +55,8 @@ private:
   vtkSmartPointer<vtkImageSliceMapper> grayMapper_;
   vtkSmartPointer<vtkImageSliceMapper> labelMapper_;
   vtkSmartPointer<vtkImageData> labelSlice_;
-  std::optional<std::array<int, 2>> labelSliceKey_; // slice index and outline it holds
+  std::pair<int, vtkMTimeType> labelSliceKey_{}; // the slice index and label table it is for
+  vtkSmartPointer<vtkImageSlice> labels_;
   vtkSmartPointer<vtkPoints> crosshairPoints_;
   QLabel* badge_ = nullptr;
   double zoom_ = 1.0;

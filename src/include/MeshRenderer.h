@@ -203,6 +203,7 @@ public:
   // Lay out again, then re-frame unless the camera moved since vv last framed it; the
   // first fit can run before the widget is laid out.
   void refitCameraIfUntouched();
+  bool cameraTouched() const;
   // Back to the opening view: looking down -Z with +Y up, every mesh framed.
   void resetCamera();
   // Move the camera toward (factor > 1) or away from its focal point; renders.

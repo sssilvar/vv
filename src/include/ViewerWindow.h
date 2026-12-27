@@ -101,8 +101,17 @@ private:
 
   void setupWindowTitle();
   void buildViewport(vtkGenericOpenGLRenderWindow* renderWindow);
-  QWidget* buildSliceViews(QWidget* parent); // the column beside the 3-D view
-  void refreshSliceViews();                  // and the 3-D view's planes
+  void colorParts();        // those that have no color yet
+  void buildSliceViews();   // the column beside the 3-D view
+  void refreshSliceViews(); // and the 3-D view's planes
+  void chooseSegmentation();
+  void addSegmentation(const QString& path); // over every file in one pane
+  // Around a change to the loaded files: the first drops what refers to them, the second
+  // shows them again, from the same camera once the user has moved it. The first changes
+  // nothing and returns false when playback cannot read its file again.
+  bool clearPanes();
+  void rebuildPanes(const ScalarField& field);
+  void syncPaintable(); // the Annotate tool
   void setupPanes(const ScalarField& field = {});
   ScalarPager* makePager(std::optional<size_t> capsule);
   ColorBarWidget* makeLegend(size_t tile);
@@ -111,6 +120,8 @@ private:
   void changeVisibility(const std::vector<LayerVisibilityChange>& changes);
   void buildRail();
   void setupPlayback();
+  // The current frame with the fields playback does not stream; null when it cannot be read.
+  vtkSmartPointer<vtkDataSet> readWholeFrame();
 
   // Selection survives leaving annotation. Only an active tool can start a stroke.
   struct LabelSelection {
@@ -289,6 +300,7 @@ private:
   // Volumes: the slice views beside the 3-D view.
   std::unique_ptr<VolumeScene> volumeScene_;
   std::vector<SliceView*> sliceViews_;
+  QAction* fillAction_ = nullptr; // filled labels rather than outlines
 
   // Temporal (playable) support: when a time-series file is loaded, the color
   // range is fixed across the whole animation (sampled once per scalar) so the

@@ -45,6 +45,7 @@ QString fileLetter(size_t index);
 ///   - Option-click (Alt-click) an eye to show only that file or part, and again to
 ///     show everything.
 ///   - Right-click a row for Show only this and Show all.
+///   - Click Add segmentation… to open another file here.
 class LayersPanel : public QWidget {
   Q_OBJECT
 
@@ -70,6 +71,9 @@ signals:
 
   /// The user expanded or collapsed a file's parts, which changes the panel's height.
   void expansionChanged();
+
+  /// The user asked to add a segmentation.
+  void addRequested();
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -109,6 +113,7 @@ private:
   QWidget* header_ = nullptr;
   QToolButton* showAll_ = nullptr;
   QScrollArea* scroll_ = nullptr;
+  QWidget* footer_ = nullptr;
   std::vector<FileRow> files_;
   QIcon eye_;
   QIcon eyeOff_;

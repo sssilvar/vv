@@ -1,6 +1,7 @@
 #include "MeshLoading.h"
 #include "SegmentationFiles.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -201,11 +202,26 @@ bool overlaysFilesInOneGroup(const std::string& labelPath, const std::string& me
 
   const std::string labelName = labelPath.substr(labelPath.find_last_of("/\\") + 1);
   const std::string meshName = meshPath.substr(meshPath.find_last_of("/\\") + 1);
+  const std::vector<std::string> names{
+      labelName + " · Label 1", labelName + " · Label 3", meshName};
+  if (result.meshes.groups.size() != 1 ||
+      result.meshes.groups[0].partIndices != std::vector<size_t>{0, 1, 2} ||
+      result.meshes.groups[0].name != labelName + " + " + meshName ||
+      result.meshes.partNames != names) {
+    return false;
+  }
+
+  // A file added later joins the group and leaves the names there alone.
+  const auto parsed = parser::parseFile(meshPath);
+  if (!parsed) {
+    return false;
+  }
+  appendFile(result, "added.vtk", *parsed);
+  overlayGroups(result.meshes);
   return result.meshes.groups.size() == 1 &&
-         result.meshes.groups[0].partIndices == std::vector<size_t>{0, 1, 2} &&
-         result.meshes.groups[0].name == labelName + " + " + meshName &&
-         result.meshes.partNames ==
-             std::vector<std::string>{labelName + " · Label 1", labelName + " · Label 3", meshName};
+         result.meshes.groups[0].partIndices == std::vector<size_t>{0, 1, 2, 3} &&
+         std::equal(names.begin(), names.end(), result.meshes.partNames.begin()) &&
+         result.meshes.partNames[3] == "added.vtk";
 }
 } // namespace
 
